@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.cros.DesktopBridge
+Exec=/usr/bin/cros-desktop-bridge
+

@@ -1,0 +1,23 @@
+[Unit]
+Description=Cros Linux host integration bridge
+After=dbus.service
+Wants=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.cros.HostBridge
+ExecStart=/usr/bin/cros-host-bridge
+Restart=on-failure
+RestartSec=2
+User=root
+PrivateTmp=true
+ProtectHome=read-only
+ProtectKernelLogs=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictRealtime=true
+LockPersonality=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

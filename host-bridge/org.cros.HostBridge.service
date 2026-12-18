@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.cros.HostBridge
+Exec=/usr/bin/cros-host-bridge
+User=root
+

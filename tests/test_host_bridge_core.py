@@ -1,0 +1,499 @@
+#!/usr/bin/python
+"""Unit tests for the host bridge without real host daemons."""
+
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "host-bridge"))
+
+from cros_host_bridge import event_payload
+from cros_host_bridge_core import (
+    BLUEZ_ADAPTER,
+    BLUEZ_DEVICE,
+    UDISKS_BLOCK,
+    UDISKS_DRIVE,
+    UDISKS_FILESYSTEM,
+    BluetoothBackend,
+    BridgeError,
+    CommandResult,
+    DiskUsageBackend,
+    MimeLauncher,
+    Packages,
+    StorageBackend,
+    normalize_open_target,
+    parse_btrfs_qgroups,
+    parse_btrfs_subvolumes,
+    parse_btrfs_usage,
+    plain_breakdown,
+    response,
+    storage_breakdown,
+    validate_mac,
+)
+
+
+class FakeFacade:
+    def __init__(self, objects):
+        self.objects = objects
+        self.calls = []
+
+    def managed_objects(self, service, root):
+        return self.objects
+
+    def call(self, service, path, interface, method, *args):
+        self.calls.append((service, path, interface, method, args))
+        if method == "Mount":
+            return "/run/media/test/USB"
+        return None
+
+    def set_property(self, service, path, interface, prop, value):
+        self.calls.append((service, path, interface, "Set", (prop, value)))
+
+
+class FakeRunner:
+    def __init__(self, results):
+        self.results = list(results)
+        self.calls = []
+
+    def run(self, argv, *, timeout=120):
+        self.calls.append((list(argv), timeout))
+        return self.results.pop(0)
+
+
+class FakeProcess:
+    pid = 4242
+
+
+class ValidationTest(unittest.TestCase):
+    def test_event_envelope_keeps_source_and_legacy_domain_in_sync(self):
+        payload = json.loads(event_payload("storage", "interfaces-added"))
+        self.assertEqual(payload["source"], "storage")
+        self.assertEqual(payload["domain"], payload["source"])
+        self.assertEqual(payload["kind"], "interfaces-added")
+
+    def test_strict_bluetooth_names(self):
+        self.assertEqual(validate_mac("aa:bb:cc:dd:ee:ff"), "AA:BB:CC:DD:EE:FF")
+        for value in ("AA:BB", "AA:BB:CC:DD:EE:GG", "$(id)"):
+            with self.assertRaises(BridgeError):
+                validate_mac(value)
+
+    def test_open_targets_reject_commands_and_remote_files(self):
+        self.assertEqual(normalize_open_target("/tmp/report.pdf"), "/tmp/report.pdf")
+        self.assertEqual(normalize_open_target("https://example.test/a"), "https://example.test/a")
+        for value in ("relative.txt", "command:rm", "file://server/share/file", "/tmp/a\n--help"):
+            with self.assertRaises(BridgeError):
+                normalize_open_target(value)
+
+    def test_response_does_not_expose_exception_types(self):
+        payload = json.loads(response("test", error=BridgeError("denied", "no", {"safe": True})))
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"]["code"], "denied")
+        self.assertEqual(payload["schema"], 1)
+
+
+class BluetoothTest(unittest.TestCase):
+    def setUp(self):
+        self.objects = {
+            "/org/bluez/hci0": {BLUEZ_ADAPTER: {
+                "Address": "00:11:22:33:44:55", "Alias": "host", "Powered": True,
+                "Discovering": False, "Pairable": True,
+            }},
+            "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF": {BLUEZ_DEVICE: {
+                "Adapter": "/org/bluez/hci0", "Address": "AA:BB:CC:DD:EE:FF",
+                "Name": "Headset", "Paired": True, "Connected": False,
+                "Trusted": True, "RSSI": -41, "UUIDs": ["audio"],
+            }},
+        }
+        self.facade = FakeFacade(self.objects)
+        self.backend = BluetoothBackend(self.facade)
+
+    def test_state_and_adapter_operations(self):
+        state = self.backend.state()
+        self.assertEqual(state["devices"][0]["name"], "Headset")
+        self.assertFalse(self.backend.set_powered(True)["changed"])
+        self.backend.set_powered(False)
+        self.backend.discovery(True)
+        self.assertEqual(self.facade.calls[0][3:], ("Set", ("Powered", False)))
+        self.assertEqual(self.facade.calls[1][3], "StartDiscovery")
+
+    def test_device_operations_use_known_object_only(self):
+        self.backend.device_action("aa:bb:cc:dd:ee:ff", "connect")
+        self.backend.device_action("AA:BB:CC:DD:EE:FF", "forget")
+        self.assertEqual(self.facade.calls[0][3], "Connect")
+        self.assertEqual(self.facade.calls[1][1], "/org/bluez/hci0")
+        self.assertEqual(self.facade.calls[1][3], "RemoveDevice")
+        with self.assertRaises(BridgeError):
+            self.backend.device_action("11:22:33:44:55:66", "pair")
+
+
+class StorageTest(unittest.TestCase):
+    block_path = "/org/freedesktop/UDisks2/block_devices/sdb1"
+    drive_path = "/org/freedesktop/UDisks2/drives/USB"
+
+    def objects(self, *, system=False, removable=True):
+        return {
+            self.drive_path: {UDISKS_DRIVE: {
+                "Vendor": "Test", "Model": "Disk", "Removable": removable,
+                "Ejectable": True, "MediaAvailable": True, "Size": 1000,
+                "ConnectionBus": "" if removable else "ata",
+            }},
+            self.block_path: {
+                UDISKS_BLOCK: {
+                    "PreferredDevice": b"/dev/sdb1\0", "Drive": self.drive_path,
+                    "IdUsage": "filesystem", "IdType": "ext4", "IdLabel": "USB",
+                    "Size": 1000, "HintSystem": system,
+                },
+                UDISKS_FILESYSTEM: {"MountPoints": []},
+            },
+        }
+
+    def test_enumerate_mount_unmount_and_remove(self):
+        facade = FakeFacade(self.objects())
+        backend = StorageBackend(facade)
+        state = backend.state()
+        self.assertEqual(state["blocks"][0]["device"], "/dev/sdb1")
+        self.assertEqual(state["blocks"][0]["format_confirmation"], "FORMAT /dev/sdb1")
+        self.assertEqual(backend.mount(self.block_path, True, "test")["mount_point"], "/run/media/test/USB")
+        self.assertEqual(facade.calls[0][4][0], {"as-user": "test", "options": "ro"})
+        backend.unmount(self.block_path, False)
+        backend.drive_action(self.drive_path, "eject")
+        backend.drive_action(self.drive_path, "poweroff")
+        self.assertEqual([call[3] for call in facade.calls], ["Mount", "Unmount", "Eject", "PowerOff"])
+
+    def test_format_requires_exact_confirmation_and_removable_media(self):
+        facade = FakeFacade(self.objects())
+        backend = StorageBackend(facade)
+        with self.assertRaisesRegex(BridgeError, "confirmation"):
+            backend.format(self.block_path, "ext4", "USB", "yes")
+        result = backend.format(self.block_path, "ext4", "USB", "FORMAT /dev/sdb1")
+        self.assertEqual(result["filesystem"], "ext4")
+        self.assertEqual(facade.calls[-1][3], "Format")
+        with self.assertRaisesRegex(BridgeError, "system"):
+            system_backend = StorageBackend(FakeFacade(self.objects(system=True)))
+            system_backend.format(self.block_path, "ext4", "", "FORMAT /dev/sdb1")
+        with self.assertRaisesRegex(BridgeError, "system"):
+            system_backend.unmount(self.block_path, False)
+        with self.assertRaisesRegex(BridgeError, "external"):
+            StorageBackend(FakeFacade(self.objects(removable=False))).format(
+                self.block_path, "ext4", "", "FORMAT /dev/sdb1")
+
+    def test_fixed_usb_media_is_treated_as_external(self):
+        objects = self.objects(removable=False)
+        objects[self.drive_path][UDISKS_DRIVE]["ConnectionBus"] = "usb"
+        backend = StorageBackend(FakeFacade(objects))
+        self.assertEqual(backend.mount(self.block_path, False, "test")["mount_point"], "/run/media/test/USB")
+
+
+class PackagesStubTest(unittest.TestCase):
+    def test_packages_check_reports_not_supported(self):
+        self.assertEqual(Packages.Check(), ("NotSupported", []))
+
+
+class MimeTest(unittest.TestCase):
+    def test_mime_launcher_never_invokes_a_shell(self):
+        calls = []
+        def spawn(argv, **kwargs):
+            calls.append((argv, kwargs))
+            return FakeProcess()
+        launcher = MimeLauncher(which=lambda name: "/usr/bin/gio" if name == "gio" else None, spawn=spawn)
+        result = launcher.open("https://example.test/a?x=$(id)")
+        self.assertEqual(result["pid"], 4242)
+        self.assertEqual(calls[0][0], ["/usr/bin/gio", "open", "https://example.test/a?x=$(id)"])
+        self.assertNotIn("shell", calls[0][1])
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+# Real shapes, copied from what these tools actually print. A parser tested
+# against output invented to suit it is a parser tested against itself.
+BTRFS_USAGE = """Overall:
+    Device size:\t\t\t 500107862016
+    Device allocated:\t\t  64424509440
+    Device unallocated:\t\t 435683352576
+    Device missing:\t\t\t            0
+    Used:\t\t\t\t  51539607552
+    Free (estimated):\t\t 447626903552\t(min: 229785227264)
+    Data ratio:\t\t\t\t         1.00
+    Metadata ratio:\t\t\t         2.00
+"""
+
+BTRFS_QGROUPS = """qgroupid         rfer         excl
+--------         ----         ----
+0/5             16384        16384
+0/256     34359738368  21474836480
+0/257     21474836480  17179869184
+0/300     34359738368   4294967296
+0/301     34359738368   2147483648
+1/0       55834574848  38654705664
+"""
+
+BTRFS_SUBVOLUMES = """ID 256 gen 4021 top level 5 path @
+ID 257 gen 4020 top level 5 path @home
+ID 300 gen 3001 top level 5 path <FS_TREE>/@snapshots/2026-08-01-pre-update
+ID 301 gen 3400 top level 5 path <FS_TREE>/@snapshots/2026-08-20-pre-update
+"""
+
+class StorageReadingTest(unittest.TestCase):
+    def test_btrfs_usage_is_the_volume_not_the_filesystem(self):
+        usage = parse_btrfs_usage(BTRFS_USAGE)
+        self.assertEqual(usage["total"], 500107862016)
+        self.assertEqual(usage["used"], 51539607552)
+        # The estimate carries a parenthesised minimum after it, which is not
+        # part of the number.
+        self.assertEqual(usage["free"], 447626903552)
+
+    def test_qgroups_carry_both_numbers(self):
+        qgroups = parse_btrfs_qgroups(BTRFS_QGROUPS)
+        self.assertEqual(qgroups["256"], {"referenced": 34359738368,
+                                          "exclusive": 21474836480})
+        self.assertEqual(qgroups["300"]["exclusive"], 4294967296)
+        # The header lines are not subvolumes.
+        self.assertNotIn("rfer", qgroups)
+        # Nor is a level one accounting group. 1/0 is not subvolume 0, and
+        # reading it as one puts a total spanning several subvolumes onto a
+        # row carrying one subvolume's name.
+        self.assertEqual(qgroups.get("0", {}).get("exclusive"), None)
+        self.assertEqual(len(qgroups), 5)
+
+    def test_subvolume_paths_lose_the_tree_prefix(self):
+        subvolumes = parse_btrfs_subvolumes(BTRFS_SUBVOLUMES)
+        paths = [entry["path"] for entry in subvolumes]
+        self.assertEqual(paths, ["@", "@home",
+                                 "@snapshots/2026-08-01-pre-update",
+                                 "@snapshots/2026-08-20-pre-update"])
+        self.assertEqual(subvolumes[0]["id"], "256")
+
+    def test_snapshots_are_sized_by_what_deleting_them_returns(self):
+        """Referenced bytes would offer space that is not there.
+
+        Both snapshots reference 32GiB, the same 32GiB the live system
+        references. Reporting that would tell somebody they could reclaim
+        64GiB from a volume holding 48GiB in total.
+        """
+        breakdown = storage_breakdown(
+            parse_btrfs_usage(BTRFS_USAGE),
+            parse_btrfs_qgroups(BTRFS_QGROUPS),
+            parse_btrfs_subvolumes(BTRFS_SUBVOLUMES),
+            None,
+        )
+        rows = {row["key"]: row for row in breakdown["rows"]}
+        self.assertEqual(rows["snapshots"]["bytes"], 4294967296 + 2147483648)
+        self.assertEqual(rows["snapshots"]["count"], 2)
+        self.assertLess(rows["snapshots"]["bytes"], breakdown["used"])
+
+    def test_no_row_is_a_remainder_pretending_to_be_a_measurement(self):
+        breakdown = storage_breakdown(
+            parse_btrfs_usage(BTRFS_USAGE),
+            parse_btrfs_qgroups(BTRFS_QGROUPS),
+            parse_btrfs_subvolumes(BTRFS_SUBVOLUMES),
+            None,
+        )
+        rows = {row["key"]: row for row in breakdown["rows"]}
+        self.assertFalse(rows["shared"]["measured"],
+                         "blocks belonging to no one row were presented as a measurement")
+        # No package backend in the MVP: the row exists but says nobody
+        # counted it, instead of showing a zero somebody would trust.
+        self.assertFalse(rows["packages"]["measured"])
+        self.assertEqual(rows["packages"]["bytes"], 0)
+        self.assertTrue(rows["home"]["measured"])
+        for row in breakdown["rows"]:
+            self.assertIn("measured", row,
+                          f"the {row['key']} row does not say whether anybody counted it")
+
+    def test_packages_never_exceed_the_volume_they_sit_on(self):
+        """A package figure is an estimate and can overshoot."""
+        breakdown = storage_breakdown(
+            parse_btrfs_usage(BTRFS_USAGE),
+            parse_btrfs_qgroups(BTRFS_QGROUPS),
+            parse_btrfs_subvolumes(BTRFS_SUBVOLUMES),
+            10 ** 15,
+        )
+        rows = {row["key"]: row for row in breakdown["rows"]}
+        self.assertLessEqual(rows["packages"]["bytes"], 21474836480)
+        self.assertGreaterEqual(rows["system"]["bytes"], 0)
+
+    def test_a_volume_with_quotas_off_says_so_instead_of_guessing(self):
+        breakdown = storage_breakdown(
+            parse_btrfs_usage(BTRFS_USAGE), {},
+            parse_btrfs_subvolumes(BTRFS_SUBVOLUMES), 0)
+        rows = {row["key"]: row for row in breakdown["rows"]}
+        self.assertEqual(rows["snapshots"]["bytes"], 0)
+        self.assertFalse(rows["system"]["measured"])
+        self.assertEqual(breakdown["total"], 500107862016)
+
+    def test_a_filesystem_that_is_not_btrfs_gets_no_invented_rows(self):
+        breakdown = plain_breakdown(500107862016, 447626903552)
+        self.assertEqual(breakdown["rows"], [])
+        self.assertFalse(breakdown["detailed"])
+        self.assertEqual(breakdown["used"], 500107862016 - 447626903552)
+
+    def test_the_whole_reading_from_a_fake_disk(self):
+        runner = FakeRunner([
+            CommandResult(0, "/dev/nvme0n1p2[/@] btrfs\n", ""),   # findmnt
+            CommandResult(0, BTRFS_USAGE, ""),                    # filesystem usage
+            CommandResult(0, BTRFS_QGROUPS, ""),                  # qgroup show
+            CommandResult(0, BTRFS_SUBVOLUMES, ""),               # subvolume list
+            CommandResult(0, "500107862016\n", ""),               # lsblk
+        ])
+        backend = DiskUsageBackend(runner)
+        state = backend.state()
+        self.assertEqual(state["filesystem"], "btrfs")
+        # The subvolume bracket is not part of the device name, and lsblk
+        # would refuse it.
+        self.assertEqual(state["device"], "/dev/nvme0n1p2")
+        self.assertTrue(state["detailed"])
+        self.assertTrue(state["quotas"])
+        rows = {row["key"]: row for row in state["rows"]}
+        self.assertEqual(rows["home"]["bytes"], 17179869184)
+        self.assertEqual(rows["snapshots"]["count"], 2)
+        lsblk_call = [call for call in runner.calls if "lsblk" in call[0][0]]
+        self.assertEqual(lsblk_call[0][0][-1], "/dev/nvme0n1p2")
+
+    def test_the_two_pages_report_the_same_snapshot_bytes(self):
+        """The storage page and the snapshot page must agree.
+
+        They are two views of one number. If they can disagree, one of them is
+        lying and nobody can tell which.
+        """
+        def fresh():
+            return FakeRunner([
+                CommandResult(0, "/dev/nvme0n1p2[/@] btrfs\n", ""),
+                CommandResult(0, BTRFS_USAGE, ""),
+                CommandResult(0, BTRFS_QGROUPS, ""),
+                CommandResult(0, BTRFS_SUBVOLUMES, ""),
+                CommandResult(0, "500107862016\n", ""),
+            ])
+
+        storage = DiskUsageBackend(fresh()).state()
+        listing = DiskUsageBackend(FakeRunner([
+            CommandResult(0, "/dev/nvme0n1p2[/@] btrfs\n", ""),
+            CommandResult(0, BTRFS_QGROUPS, ""),
+            CommandResult(0, BTRFS_SUBVOLUMES, ""),
+        ])).snapshots()
+        page_total = {row["key"]: row for row in storage["rows"]}["snapshots"]["bytes"]
+        listed_total = sum(item["reclaimable"] for item in listing["snapshots"])
+        self.assertEqual(page_total, listed_total)
+        self.assertEqual(len(listing["snapshots"]), 2)
+        self.assertEqual(listing["snapshots"][0]["name"], "2026-08-01-pre-update")
+
+    def test_a_volume_with_quotas_off_stops_claiming_a_breakdown(self):
+        """Through the backend, where the decision is actually made.
+
+        The rows still exist, because the interface has a shape, but every one
+        of them says nobody counted it and the breakdown says it is not
+        detailed. A storage page drawing a pie chart from these would be
+        drawing a picture of zero.
+        """
+        runner = FakeRunner([
+            CommandResult(0, "/dev/nvme0n1p2[/@] btrfs\n", ""),
+            CommandResult(0, BTRFS_USAGE, ""),
+            CommandResult(1, "", "ERROR: can't list qgroups: quotas not enabled"),
+            CommandResult(0, BTRFS_SUBVOLUMES, ""),
+            CommandResult(0, "500107862016\n", ""),
+        ])
+        state = DiskUsageBackend(runner).state()
+        self.assertFalse(state["quotas"])
+        self.assertFalse(state["detailed"],
+                         "a volume with no quota data still claimed a breakdown")
+        for row in state["rows"]:
+            self.assertFalse(row["measured"],
+                             f"the {row['key']} row was presented as counted")
+        # The totals are still true, because they do not come from quotas.
+        self.assertEqual(state["total"], 500107862016)
+        self.assertEqual(state["used"], 51539607552)
+
+    def test_an_unreadable_filesystem_is_an_error_not_a_zero(self):
+        runner = FakeRunner([CommandResult(1, "", "findmnt: no such target")])
+        with self.assertRaises(BridgeError):
+            DiskUsageBackend(runner).state()
+
+
+class HostctlDispatchTest(unittest.TestCase):
+    """Every hostctl subcommand must reach a call, touching only its own args.
+
+    The bluetooth branch used to build a dict of every method up front. A dict
+    literal evaluates all of its values when it is constructed, so asking for
+    "bluetooth state" also evaluated args.state and args.address, neither of
+    which that subcommand defines, and the tool died with AttributeError before
+    making any call at all.
+
+    Nothing caught it because run-tests.sh only ever exercised --dry-run, which
+    goes through dry_run() and never touches real_call(). So this walks every
+    subcommand through the real argument parser and the real dispatch, with the
+    transport stubbed, and asserts the method it would have called.
+    """
+
+    CASES = [
+        (["capabilities"], "GetCapabilities"),
+        (["bluetooth", "state"], "BluetoothGetState"),
+        (["bluetooth", "power", "on"], "BluetoothSetPowered"),
+        (["bluetooth", "power", "off"], "BluetoothSetPowered"),
+        (["bluetooth", "scan", "start"], "BluetoothStartDiscovery"),
+        (["bluetooth", "scan", "stop"], "BluetoothStopDiscovery"),
+        (["bluetooth", "pair", "AA:BB:CC:DD:EE:FF"], "BluetoothPair"),
+        (["bluetooth", "connect", "AA:BB:CC:DD:EE:FF"], "BluetoothConnect"),
+        (["bluetooth", "disconnect", "AA:BB:CC:DD:EE:FF"], "BluetoothDisconnect"),
+        (["bluetooth", "forget", "AA:BB:CC:DD:EE:FF"], "BluetoothForget"),
+        (["storage", "list"], "StorageList"),
+        (["storage", "mount", "/org/freedesktop/UDisks2/block_devices/sdb1"],
+         "StorageMount"),
+        (["storage", "unmount", "/org/freedesktop/UDisks2/block_devices/sdb1"],
+         "StorageUnmount"),
+        (["storage", "eject", "/org/freedesktop/UDisks2/drives/x"], "StorageEject"),
+        (["storage", "poweroff", "/org/freedesktop/UDisks2/drives/x"],
+         "StoragePowerOff"),
+        (["storage", "format", "/org/freedesktop/UDisks2/block_devices/sdb1",
+          "ext4", "--label", "TEST", "--confirm", "FORMAT /dev/sdb1"],
+         "StorageFormat"),
+        (["mime", "open", "/etc/hostname"], "MimeOpen"),
+    ]
+
+    def test_every_subcommand_dispatches_to_its_method(self):
+        import cros_hostctl
+
+        for argv, expected in self.CASES:
+            with self.subTest(argv=" ".join(argv)):
+                args = cros_hostctl.parser().parse_args(argv)
+                seen = []
+
+                def record(method, *call_args, **kwargs):
+                    seen.append(method)
+                    return "{}"
+
+                original_system = cros_hostctl.call_system
+                original_desktop = cros_hostctl.call_desktop
+                cros_hostctl.call_system = record
+                cros_hostctl.call_desktop = record
+                try:
+                    cros_hostctl.real_call(args)
+                finally:
+                    cros_hostctl.call_system = original_system
+                    cros_hostctl.call_desktop = original_desktop
+
+                self.assertEqual(
+                    seen, [expected],
+                    f"{' '.join(argv)} did not reach {expected}")
+
+
+def test_bridges_answer_on_session_bus():
+    """Live: HostBridge capabilities and DesktopBridge MimeOpen guard."""
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parent.parent
+    bridge = root / "host-bridge" / "cros_host_bridge.py"
+    desktop = root / "host-bridge" / "cros_desktop_bridge.py"
+    assert bridge.exists() and desktop.exists(), "bridge daemons missing"
+    env = dict(os.environ, CROS_HELPERS_DIR=str(root), CROS_DBUS_BUS="session")
+    probe = Path(__file__).with_name("_probe_host_bridge.py")
+    proc = subprocess.run(
+        ["dbus-run-session", "--", sys.executable, str(probe)],
+        env=env, capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr

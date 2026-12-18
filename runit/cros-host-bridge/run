@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/cros-host-bridge 2>&1
