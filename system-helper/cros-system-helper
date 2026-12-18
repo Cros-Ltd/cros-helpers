@@ -18,8 +18,10 @@ die() {
 }
 
 require_root() {
-  # Test hatch only: pkexec scrubs the environment, so this never survives
-  # a production call through pkexec.
+  # Test hatch: run the install path unprivileged with CROS_DESTDIR set.
+  # It crosses no privilege boundary in production: pkexec authenticates
+  # the caller for this exact invocation, so every override here only
+  # affects the caller's own authorized action.
   if [[ "${CROS_HELPER_ALLOW_NONROOT:-}" == "1" ]]; then
     return 0
   fi
