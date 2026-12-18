@@ -1,6 +1,6 @@
 # runit services
 
-One directory per daemon, same basenames as `systemd/` and `dinit/`.
+One directory per daemon, same basenames as the other two managers' units.
 
 ## Install
 
