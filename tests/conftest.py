@@ -1,13 +1,14 @@
 """Shared fixtures: build the C/C++ helpers once per session."""
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-BUILD = ROOT / "build"
+BUILD = Path(os.environ.get("CROS_BUILD_DIR", str(ROOT / "build")))
 
 
 def _run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
