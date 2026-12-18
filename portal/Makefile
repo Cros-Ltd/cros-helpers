@@ -31,7 +31,6 @@ PREFIX ?= /usr
 install: $(BINPATH)
 	install -Dm755 $(BINPATH) "$(DESTDIR)$(PREFIX)/libexec/xdg-desktop-portal-cros"
 	install -Dm644 cros.portal "$(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/portals/cros.portal"
-	install -Dm644 cros-portals.conf "$(DESTDIR)$(PREFIX)/share/xdg-desktop-portal/cros-portals.conf"
 	install -Dm644 org.freedesktop.impl.portal.desktop.cros.service "$(DESTDIR)$(PREFIX)/share/dbus-1/services/org.freedesktop.impl.portal.desktop.cros.service"
 
 clean:

@@ -31,8 +31,9 @@ through `cros-system-helper` instead of the bridge.
 
 ## Install map
 
-Packagers (see `cros-packaging`) install to these paths, which the
-renamed `cros-shell` patches probe or call:
+`meson install` places every file below, and packagers (see
+`cros-packaging`) reuse the same paths, which the renamed `cros-shell`
+patches probe or call:
 
 - `/usr/lib/cros-shell/cros-session-manager-shim.py` (probed by Ash)
 - `/usr/bin/cros-shill-nm-adapter`, `/usr/bin/cros-hostctl` (called by Files)
