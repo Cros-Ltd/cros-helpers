@@ -8,6 +8,7 @@ Run inside the nix shell with pytest, dbus-python and PyGObject::
 """
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import os
 import re
@@ -20,7 +21,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, str(path))
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
     assert spec is not None and spec.loader is not None, f"cannot load {path}"
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

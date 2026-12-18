@@ -1,0 +1,19 @@
+[Unit]
+Description=Shill-to-NetworkManager bridge for ChromeOS Ash
+Wants=NetworkManager.service dbus.service
+After=NetworkManager.service dbus.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/cros-shill-nm-adapter
+Restart=on-failure
+RestartSec=5
+User=root
+NoNewPrivileges=true
+CapabilityBoundingSet=
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
