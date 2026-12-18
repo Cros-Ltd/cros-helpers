@@ -76,20 +76,13 @@ SOURCE_DIRS = (
     "account-helper", "system-helper", "dbus-shims", "portal",
     "bin", "systemd", "runit", "dinit",
 )
-SOURCE_SUFFIXES = {
-    ".py", ".sh", ".c", ".cc", ".cpp", ".h", ".conf", ".service",
-    ".policy", ".rules", ".pam", ".portal", ".tmpfiles",
-}
-
-
 def _source_files():
     for dirname in SOURCE_DIRS:
         root = ROOT / dirname
         if not root.is_dir():
             continue
         for path in sorted(root.rglob("*")):
-            if path.is_file() and (
-                    path.suffix in SOURCE_SUFFIXES or path.name == "run"):
+            if path.is_file():
                 yield path
 
 

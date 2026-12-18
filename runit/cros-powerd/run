@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/lib/cros/cros-powerd 2>&1

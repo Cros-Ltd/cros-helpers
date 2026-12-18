@@ -1,0 +1,2 @@
+d /run/cros 0755 root root -
+d /var/lib/cros 0755 root root -

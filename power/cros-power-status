@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+
+if [[ -r /run/cros/power-state.json ]]; then
+  cat /run/cros/power-state.json
+  exit 0
+fi
+
+if command -v gdbus >/dev/null 2>&1 && \
+   gdbus call --system --dest org.cros.Power \
+     --object-path /org/cros/Power --method org.cros.Power.GetState \
+     2>/dev/null | sed -E "s/^\('//; s/',\)$//; s/\\\\'/\x27/g"; then
+  exit 0
+else
+  echo "cros-power-status: power service state is unavailable" >&2
+  exit 1
+fi
