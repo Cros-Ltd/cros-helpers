@@ -41,7 +41,8 @@ renamed `cros-shell` patches probe or call:
 - `/usr/lib/cros/cros-powerd`, `/usr/bin/cros-power-status`
 - `/usr/bin/cros-audio` (PipeWire stack ensure/status/restart, no manager needed)
 - `/usr/bin/cros-session-control` (lock/sign-out/restart/switch-user via logind)
-- `/usr/bin/cros-account-helper`, `/etc/pam.d/cros` (adapt the stack per distro)
+- `/usr/bin/cros-account-helper`, `/etc/pam.d/cros` (meson `-Dpam_stack=`
+  selects the `account-helper/pam/` variant; `auto` detects from `/etc/pam.d`)
 - `/usr/bin/cros-system-helper`
 - `/usr/bin/cros-dbus-shimd` (+ `cros-shim-spaced`, `cros-shim-timedate` wrappers)
 - `/usr/libexec/xdg-desktop-portal-cros`
@@ -88,5 +89,6 @@ drives every daemon on a private bus. `shellcheck bin/*` and the
 
 - Sleep hooks for runit/dinit (backlight save/restore) have no
   standard directory; only the hook script ships.
-- `cros.pam` follows the Arch stack layout; Debian/Fedora packagers
-  adapt the includes (`common-*`/`system-auth`).
+- PAM ships `system-login` (Void/Arch, verified on Void), `common-auth`
+  (Debian) and `system-auth` (Fedora) variants; Debian/Fedora still need
+  on-distro verification.
