@@ -1,0 +1,4 @@
+#!/bin/sh
+# User service: link into the user service directory (runs as the user,
+# D-Bus activation usually starts the backend before this is needed).
+exec /usr/libexec/xdg-desktop-portal-cros 2>&1

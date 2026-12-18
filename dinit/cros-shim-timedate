@@ -1,0 +1,4 @@
+type = process
+command = /usr/bin/cros-dbus-shimd --service=timedate
+depends-on = dbus
+restart = true
