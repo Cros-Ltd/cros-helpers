@@ -92,9 +92,10 @@ BANNED = re.compile("|".join(["system" + "d", "system" + "ctl", "pac" + "man"]),
                      re.IGNORECASE)
 #: bin/ launchers whose job is manager selection must name managers to
 #: probe them; their neutrality is proven behaviorally instead (each works
-#: with no manager on PATH, see test_audio.py).
+#: with no manager on PATH, see test_audio.py / test_session_control.py).
 STRING_BAN_EXEMPT = frozenset({
     "bin/cros-audio",
+    "bin/cros-session-control",
 })
 SOURCE_DIRS = (
     "session-manager-shim", "shill-nm-adapter", "power", "host-bridge",

@@ -40,6 +40,7 @@ renamed `cros-shell` patches probe or call:
 - `/usr/lib/cros-host-bridge/cros_host_bridge*.py` (real files behind the links)
 - `/usr/lib/cros/cros-powerd`, `/usr/bin/cros-power-status`
 - `/usr/bin/cros-audio` (PipeWire stack ensure/status/restart, no manager needed)
+- `/usr/bin/cros-session-control` (lock/sign-out/restart/switch-user via logind)
 - `/usr/bin/cros-account-helper`, `/etc/pam.d/cros` (adapt the stack per distro)
 - `/usr/bin/cros-system-helper`
 - `/usr/bin/cros-dbus-shimd` (+ `cros-shim-spaced`, `cros-shim-timedate` wrappers)
@@ -85,8 +86,6 @@ drives every daemon on a private bus. `shellcheck bin/*` and the
 
 ## Known gaps (MVP follow-ups)
 
-- No `cros-session-control`: screen lock/sign-out fall back to the
-  in-Ash D-Bus clients.
 - Sleep hooks for runit/dinit (backlight save/restore) have no
   standard directory; only the hook script ships.
 - `cros.pam` follows the Arch stack layout; Debian/Fedora packagers
