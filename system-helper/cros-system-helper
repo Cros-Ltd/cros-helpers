@@ -1,0 +1,138 @@
+#!/bin/bash
+# Privileged helper for Cros desktop integration.
+set -euo pipefail
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  cros-system-helper install-package /absolute/path/package.{pkg.tar.zst,pkg.tar.xz,deb,rpm}
+  cros-system-helper poweroff
+  cros-system-helper reboot
+  cros-system-helper suspend
+EOF
+}
+
+die() {
+  echo "cros-system-helper: $*" >&2
+  exit 1
+}
+
+require_root() {
+  # Test hatch only: pkexec scrubs the environment, so this never survives
+  # a production call through pkexec.
+  if [[ "${CROS_HELPER_ALLOW_NONROOT:-}" == "1" ]]; then
+    return 0
+  fi
+  if [[ "$(id -u)" -ne 0 ]]; then
+    die "this command must be run as root, normally through pkexec"
+  fi
+}
+
+install_tarball() {
+  local package_path="$1"
+  local destdir="${CROS_DESTDIR:-/}"
+
+  # Refuse archives that would write outside the destination: absolute
+  # members and parent components. Tar strips some of these itself;
+  # refusing is explicit and behaves the same on every tar.
+  local members member
+  members="$(tar -tf "${package_path}")" || die "cannot list ${package_path}"
+  while IFS= read -r member; do
+    case "${member}" in
+      /*) die "refusing absolute member: ${member}" ;;
+    esac
+    case "/${member}/" in
+      */../*) die "refusing parent member: ${member}" ;;
+    esac
+  done <<<"${members}"
+
+  # Distro tarballs carry their database rows as dotfiles at the archive
+  # root (.PKGINFO, .INSTALL, ...); those describe the package, they are
+  # not part of it, so they stay out of the destination.
+  mkdir -p "${destdir}" || die "cannot create ${destdir}"
+  tar -xpf "${package_path}" -C "${destdir}" \
+    --exclude='.PKGINFO' --exclude='./.PKGINFO' \
+    --exclude='.INSTALL' --exclude='./.INSTALL' \
+    --exclude='.MTREE' --exclude='./.MTREE' \
+    --exclude='.BUILDINFO' --exclude='./.BUILDINFO' \
+    || die "extraction failed for ${package_path}"
+}
+
+install_native() {
+  local tool="$1" package_path="$2"
+  command -v "${tool}" >/dev/null 2>&1 || \
+    die "cannot install ${package_path}: no ${tool} backend on this system"
+  exec "${tool}" -i "${package_path}"
+}
+
+install_package() {
+  local package_path="${1:-}"
+
+  require_root
+  [[ "$#" -eq 1 ]] || { usage; exit 2; }
+  [[ -n "${package_path}" ]] || { usage; exit 2; }
+  [[ "${package_path}" = /* ]] || die "package path must be absolute"
+  [[ -f "${package_path}" ]] || die "package does not exist: ${package_path}"
+
+  case "${package_path,,}" in
+    *.pkg.tar.zst|*.pkg.tar.xz) install_tarball "${package_path}" ;;
+    *.deb) install_native dpkg "${package_path}" ;;
+    *.rpm) install_native rpm "${package_path}" ;;
+    *) die "unsupported package extension" ;;
+  esac
+}
+
+host_power_action() {
+  local action="${1:-}"
+
+  [[ "$#" -eq 1 ]] || { usage; exit 2; }
+  local method=""
+  case "${action}" in
+    poweroff) method="PowerOff" ;;
+    reboot) method="Reboot" ;;
+    suspend) method="Suspend" ;;
+    *) usage; exit 2 ;;
+  esac
+
+  # The power verbs live on the login1 Manager interface over D-Bus, which
+  # logind and elogind both serve. dbus-send ships with D-Bus itself, so
+  # this works on any init with no service-manager client installed.
+  local bus="--system"
+  if [[ "${CROS_DBUS_BUS:-system}" == "session" ]]; then
+    bus="--session"
+  fi
+  local dest="${CROS_LOGIN1_DEST:-org.freedesktop.login1}"
+  command -v dbus-send >/dev/null 2>&1 || \
+    die "could not ${action}: dbus-send is not installed"
+
+  # Captured in the else, not after the fi: after an `if` whose condition
+  # fails and which has no else, `$?` is the status of the `if` itself (0),
+  # so that form would report every failure as "failed (0)". Inside the
+  # else it is still the condition's status, which is the number wanted.
+  # The `if` form also keeps `set -e` from exiting before the diagnostic.
+  local reason status
+  if reason=$(dbus-send --print-reply "${bus}" --dest="${dest}" \
+      /org/freedesktop/login1 "org.freedesktop.login1.Manager.${method}" \
+      boolean:false 2>&1); then
+    exit 0
+  else
+    status=$?
+  fi
+
+  echo "cros-system-helper: ${action} failed (${status}): ${reason}" >&2
+  die "could not ${action}: logind refused it"
+}
+
+case "${1:-}" in
+  install-package)
+    shift
+    install_package "$@"
+    ;;
+  poweroff|reboot|suspend)
+    host_power_action "$@"
+    ;;
+  *)
+    usage
+    exit 2
+    ;;
+esac
