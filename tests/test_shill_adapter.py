@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 """Focused protocol tests for the Shill and NetworkManager translation."""
 
 from __future__ import annotations

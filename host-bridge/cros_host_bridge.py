@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 """Cros system D-Bus bridge for standard Linux host services.
 
 SPDX-License-Identifier: BSD-3-Clause

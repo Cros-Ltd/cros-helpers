@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 """Command-line client for Cros host bridges.
 
 SPDX-License-Identifier: BSD-3-Clause

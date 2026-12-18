@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 """Core backends and validation for Cros Linux host integration.
 
 This module deliberately has no dependency on dbus-python so its security

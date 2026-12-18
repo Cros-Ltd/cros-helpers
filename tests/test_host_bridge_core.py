@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 """Unit tests for the host bridge without real host daemons."""
 
 from __future__ import annotations

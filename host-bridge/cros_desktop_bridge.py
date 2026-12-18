@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 """Cros session D-Bus bridge for MIME/file association launches.
 
 SPDX-License-Identifier: BSD-3-Clause
