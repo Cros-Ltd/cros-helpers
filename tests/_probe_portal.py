@@ -33,8 +33,26 @@ def main() -> int:
             "org.freedesktop.impl.portal.Settings")
         assert int(settings.Read("org.freedesktop.appearance", "color-scheme")) == 1
         assert str(settings.Read("org.freedesktop.appearance", "accent-color")) == "red"
-        all_settings = dict(settings.ReadAll("org.freedesktop.appearance"))
-        assert set(all_settings) == {"color-scheme", "accent-color", "contrast"}
+        # Upstream ReadAll takes namespaces (as) and returns per-namespace
+        # dicts (a{sa{sv}}); the frontend calls it at startup. Signatures
+        # are explicit: the call must reach the daemon as the frontend
+        # sends it, not as our introspection declares it.
+        read_all = settings.get_dbus_method("ReadAll")
+        got = dict(read_all(["org.freedesktop.appearance"], signature="as"))
+        assert set(got) == {"org.freedesktop.appearance"}, got
+        ns = dict(got["org.freedesktop.appearance"])
+        assert set(ns) == {"color-scheme", "accent-color", "contrast"}, ns
+        assert int(ns["color-scheme"]) == 1
+        assert str(ns["accent-color"]) == "red"
+        assert "org.freedesktop.appearance" in dict(read_all([], signature="as"))
+        assert dict(read_all(["org.example.nope"], signature="as")) == {}
+        # Malformed input must not kill the daemon (libdbus aborts on a
+        # basic-type read of an array).
+        read = settings.get_dbus_method("Read")
+        assert str(read(dbus.Array(["x"], signature="s"), "color-scheme",
+                        signature="ass")) == ""
+        assert int(settings.Read("org.freedesktop.appearance",
+                                 "color-scheme")) == 1
         print("portal settings OK")
         return 0
     finally:

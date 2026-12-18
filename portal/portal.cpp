@@ -386,8 +386,8 @@ std::string PortalDaemon::GenerateIntrospectionXML() const {
   xml += "  </interface>\n";
   xml += "  <interface name=\"org.freedesktop.impl.portal.Settings\">\n";
   xml += "    <method name=\"ReadAll\">\n";
-  xml += "      <arg name=\"namespace_name\" type=\"s\" direction=\"in\"/>\n";
-  xml += "      <arg name=\"settings\" type=\"a{sv}\" direction=\"out\"/>\n";
+  xml += "      <arg name=\"namespaces\" type=\"as\" direction=\"in\"/>\n";
+  xml += "      <arg name=\"value\" type=\"a{sa{sv}}\" direction=\"out\"/>\n";
   xml += "    </method>\n";
   xml += "    <method name=\"Read\">\n";
   xml += "      <arg name=\"namespace_name\" type=\"s\" direction=\"in\"/>\n";

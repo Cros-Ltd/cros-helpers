@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -17,6 +18,10 @@ void HandleSignal(int) { g_running = 0; }
 // ---- D-Bus plumbing ----
 
 std::string ParseStringArg(DBusMessageIter* iter) {
+  // libdbus aborts on a basic-type read of a container, so never read
+  // blindly: a mistyped caller gets an empty string, not a dead daemon.
+  int type = dbus_message_iter_get_arg_type(iter);
+  if (type != DBUS_TYPE_STRING && type != DBUS_TYPE_OBJECT_PATH) return std::string();
   const char* s = nullptr;
   dbus_message_iter_get_basic(iter, &s);
   return s != nullptr ? std::string(s) : std::string();
@@ -32,7 +37,9 @@ Dict ParseDictArg(DBusMessageIter* iter) {
     DBusMessageIter entry;
     dbus_message_iter_recurse(&arr, &entry);
     const char* key = nullptr;
-    dbus_message_iter_get_basic(&entry, &key);
+    if (dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_STRING) {
+      dbus_message_iter_get_basic(&entry, &key);
+    }
     dbus_message_iter_next(&entry);
     if (dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_VARIANT) {
       DBusMessageIter var;
@@ -78,6 +85,26 @@ void AppendDictEntry(DBusMessageIter* arr, const char* key, const Variant& value
   AppendVariantValue(&var, value);
   dbus_message_iter_close_container(&entry, &var);
   dbus_message_iter_close_container(arr, &entry);
+}
+
+// Replies with an "a{sa{sv}}" dict of namespaces to settings dicts.
+void AppendDictOfDictsReply(DBusMessage* reply, const std::map<std::string, Dict>& outer) {
+  DBusMessageIter iter;
+  dbus_message_iter_init_append(reply, &iter);
+  DBusMessageIter arr;
+  dbus_message_iter_open_container(&iter, DBUS_TYPE_ARRAY, "{sa{sv}}", &arr);
+  for (const auto& ns : outer) {
+    DBusMessageIter entry;
+    dbus_message_iter_open_container(&arr, DBUS_TYPE_DICT_ENTRY, nullptr, &entry);
+    const char* k = ns.first.c_str();
+    dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING, &k);
+    DBusMessageIter inner;
+    dbus_message_iter_open_container(&entry, DBUS_TYPE_ARRAY, "{sv}", &inner);
+    for (const auto& kv : ns.second) AppendDictEntry(&inner, kv.first.c_str(), kv.second);
+    dbus_message_iter_close_container(&entry, &inner);
+    dbus_message_iter_close_container(&arr, &entry);
+  }
+  dbus_message_iter_close_container(&iter, &arr);
 }
 
 // Replies with an "a{sv}" dict.
@@ -149,7 +176,35 @@ DBusHandlerResult OnMessage(DBusConnection* conn, DBusMessage* msg, void* user_d
     DBusMessageIter iter;
     dbus_message_iter_init(msg, &iter);
     if (member == "ReadAll") {
-      AppendDictReply(reply, daemon->SettingsReadAll(ParseStringArg(&iter)));
+      // Upstream takes namespaces (as): empty matches all, plus exact
+      // names and trailing-section globs ("org.example.*").
+      std::vector<std::string> namespaces;
+      if (dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_ARRAY) {
+        DBusMessageIter arr;
+        dbus_message_iter_recurse(&iter, &arr);
+        while (dbus_message_iter_get_arg_type(&arr) == DBUS_TYPE_STRING) {
+          const char* s = nullptr;
+          dbus_message_iter_get_basic(&arr, &s);
+          if (s != nullptr) namespaces.push_back(s);
+          dbus_message_iter_next(&arr);
+        }
+      }
+      std::map<std::string, Dict> outer;
+      const std::string ns = PortalDaemon::kAppearanceNamespace;
+      bool match = namespaces.empty();
+      for (const std::string& pattern : namespaces) {
+        if (pattern.empty() || pattern == ns) {
+          match = true;
+          break;
+        }
+        if (pattern.size() > 2 && pattern.compare(pattern.size() - 2, 2, ".*") == 0 &&
+            ns.compare(0, pattern.size() - 1, pattern, 0, pattern.size() - 1) == 0) {
+          match = true;
+          break;
+        }
+      }
+      if (match) outer[ns] = daemon->SettingsReadAll(ns);
+      AppendDictOfDictsReply(reply, outer);
     } else {
       std::string ns = ParseStringArg(&iter);
       dbus_message_iter_next(&iter);
@@ -266,15 +321,14 @@ DBusHandlerResult OnMessage(DBusConnection* conn, DBusMessage* msg, void* user_d
         while (dbus_message_iter_get_arg_type(&arr) != DBUS_TYPE_INVALID) {
           DBusMessageIter st;
           dbus_message_iter_recurse(&arr, &st);
-          const char* id = nullptr;
-          dbus_message_iter_get_basic(&st, &id);
+          std::string id = ParseStringArg(&st);
           dbus_message_iter_next(&st);
           const char* desc = nullptr;
           if (dbus_message_iter_get_arg_type(&st) == DBUS_TYPE_STRING) {
             dbus_message_iter_get_basic(&st, &desc);
           }
           Shortcut sc;
-          sc.id = id != nullptr ? id : "";
+          sc.id = id;
           sc.description = desc != nullptr ? desc : "";
           shortcuts.push_back(sc);
           dbus_message_iter_next(&arr);
