@@ -41,8 +41,8 @@ renamed `cros-shell` patches probe or call:
 - `/usr/lib/cros/cros-powerd`, `/usr/bin/cros-power-status`
 - `/usr/bin/cros-audio` (PipeWire stack ensure/status/restart, no manager needed)
 - `/usr/bin/cros-session-control` (lock/sign-out/restart/switch-user via logind)
-- `/usr/bin/cros-account-helper`, `/etc/pam.d/cros` (meson `-Dpam_stack=`
-  selects the `account-helper/pam/` variant; `auto` detects from `/etc/pam.d`)
+- `/usr/bin/cros-account-helper`, `/etc/pam.d/cros` (one generic file:
+  `include login` for all four facilities)
 - `/usr/bin/cros-system-helper`
 - `/usr/bin/cros-dbus-shimd` (+ `cros-shim-spaced`, `cros-shim-timedate` wrappers)
 - `/usr/libexec/xdg-desktop-portal-cros`
@@ -89,6 +89,9 @@ drives every daemon on a private bus. `shellcheck bin/*` and the
 
 - Sleep hooks for runit/dinit (backlight save/restore) have no
   standard directory; only the hook script ships.
-- PAM ships `system-login` (Void/Arch, verified on Void), `common-auth`
-  (Debian) and `system-auth` (Fedora) variants; Debian/Fedora still need
-  on-distro verification.
+- PAM is one generic file: every facility in `/etc/pam.d/cros` does
+  `include login`. On a distro without `/etc/pam.d/login`, the packager
+  overrides the install with an equivalent four-line file that includes
+  whatever stack that distro uses in its place (its own `login`
+  service's includes, or the `common-*`/`system-*` files), keeping the
+  service name `cros` so `cros-account-helper` keeps working unchanged.

@@ -1,4 +1,0 @@
-option('pam_stack', type: 'combo',
-  choices: ['auto', 'system-login', 'common-auth', 'system-auth'],
-  value: 'auto',
-  description: 'PAM stack the installed /etc/pam.d/cros includes. auto probes /etc/pam.d (common-auth for Debian, system-login for Arch/Void, system-auth for Fedora).')
