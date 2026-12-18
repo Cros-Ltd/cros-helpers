@@ -1,0 +1,122 @@
+#!/bin/sh
+# cros-helpers-run: start the Cros helper daemons as plain child processes.
+#
+# For machines whose init has no Cros units, and for cros-session, which
+# supervises the session daemons the same way. Needs no service manager:
+# every daemon here runs in the foreground until TERM/INT.
+#
+#   cros-helpers-run --user [--dry-run]     session daemons (no privileges)
+#   cros-helpers-run --system [--dry-run]    system daemons (usually as root)
+#
+# Daemons resolve from the source tree when present, else from their
+# installed paths (see README.md). CROS_HELPERS_DIR and CROS_BUILD_DIR
+# override both roots.
+set -u
+
+if [ "${CROS_HELPERS_DIR:-}" != "" ]; then
+  ROOT=$CROS_HELPERS_DIR
+else
+  ROOT=$(cd "$(dirname "$0")/.." && pwd)
+fi
+BUILD_DIR=${CROS_BUILD_DIR:-$ROOT/build}
+
+resolve() {
+  # resolve <tree-relative> <installed-absolute>
+  if [ -x "$ROOT/$1" ]; then
+    echo "$ROOT/$1"
+  elif [ -x "$2" ]; then
+    echo "$2"
+  else
+    echo "cros-helpers-run: missing daemon (build or install it): $1" >&2
+    return 1
+  fi
+}
+
+usage() {
+  echo "usage: cros-helpers-run --user|--system [--dry-run]" >&2
+  exit 2
+}
+
+MODE=${1:-}
+DRY=no
+if [ "${2:-}" = "--dry-run" ]; then
+  DRY=yes
+elif [ "${2:-}" != "" ]; then
+  usage
+fi
+
+POWERD=$(resolve power/cros-powerd /usr/lib/cros/cros-powerd) || exit 1
+PIDS=""
+run() {
+  # run: print (dry-run) or spawn one daemon command, args intact.
+  if [ "$DRY" = yes ]; then
+    printf '%s\n' "$*"
+  else
+    "$@" &
+    PIDS="$PIDS $!"
+  fi
+}
+
+if [ "$MODE" = "--user" ]; then
+  BRIDGE=$(resolve host-bridge/cros_desktop_bridge.py /usr/bin/cros-desktop-bridge) || exit 1
+  PORTAL=""
+  if [ -x "$BUILD_DIR/portal/xdg-desktop-portal-cros" ]; then
+    PORTAL=$BUILD_DIR/portal/xdg-desktop-portal-cros
+  elif [ -x /usr/libexec/xdg-desktop-portal-cros ]; then
+    PORTAL=/usr/libexec/xdg-desktop-portal-cros
+  else
+    echo "cros-helpers-run: missing daemon (build or install it): portal/xdg-desktop-portal-cros" >&2
+    exit 1
+  fi
+  if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    RUNTIME_DIR=$XDG_RUNTIME_DIR
+  elif [ "$DRY" = yes ]; then
+    RUNTIME_DIR=/tmp
+  else
+    RUNTIME_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cros-helpers-XXXXXX") || exit 1
+  fi
+  STATE_HOME=${XDG_STATE_HOME:-${HOME:?cros-helpers-run: HOME is not set}/.local/state}
+  export CROS_DBUS_BUS=session
+  run "$POWERD" --runtime-state "$RUNTIME_DIR/cros-power-state.json" \
+    --persistent-state "$STATE_HOME/cros-power-state.json"
+  run "$BRIDGE"
+  run "$PORTAL"
+elif [ "$MODE" = "--system" ]; then
+  SHIM=$(resolve session-manager-shim/cros-session-manager-shim.py /usr/lib/cros-shell/cros-session-manager-shim.py) || exit 1
+  SHILL=$(resolve shill-nm-adapter/cros-shill-nm-adapter /usr/bin/cros-shill-nm-adapter) || exit 1
+  HOST=$(resolve host-bridge/cros_host_bridge.py /usr/bin/cros-host-bridge) || exit 1
+  SHIMD=""
+  if [ -x "$BUILD_DIR/cros-dbus-shimd" ]; then
+    SHIMD=$BUILD_DIR/cros-dbus-shimd
+  elif [ -x /usr/bin/cros-dbus-shimd ]; then
+    SHIMD=/usr/bin/cros-dbus-shimd
+  else
+    echo "cros-helpers-run: missing daemon (build or install it): cros-dbus-shimd" >&2
+    exit 1
+  fi
+  run "$SHIM"
+  run "$SHILL"
+  run "$POWERD"
+  run "$HOST"
+  run "$SHIMD" --service=spaced
+  run "$SHIMD" --service=timedate
+else
+  usage
+fi
+
+if [ "$DRY" = yes ]; then
+  exit 0
+fi
+
+trap 'kill $PIDS 2>/dev/null; exit 143' TERM INT
+while :; do
+  for pid in $PIDS; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+      wait "$pid"
+      code=$?
+      kill "$PIDS" 2>/dev/null
+      exit "$code"
+    fi
+  done
+  sleep 1
+done

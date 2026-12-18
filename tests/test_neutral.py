@@ -25,17 +25,19 @@ def load_module(name: str, path: Path):
     spec = importlib.util.spec_from_loader(name, loader)
     assert spec is not None and spec.loader is not None, f"cannot load {path}"
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
 
-def test_runs_without_service_manager(tmp_path):
+def test_runs_without_service_manager(tmp_path, built_dir):
     """`cros-helpers-run --user` owns org.cros.Power with no init tools."""
     runner = ROOT / "bin" / "cros-helpers-run"
     assert runner.exists(), "bin/cros-helpers-run is missing"
     sandbox = tmp_path / "sbin"
     sandbox.mkdir()
-    for tool in ("python3", "dbus-daemon", "dbus-run-session"):
+    for tool in ("python3", "dbus-daemon", "dbus-run-session",
+                 "sh", "dirname", "mktemp", "sleep"):
         origin = shutil.which(tool)
         assert origin is not None, f"missing test dependency: {tool}"
         (sandbox / tool).symlink_to(origin)
@@ -49,6 +51,23 @@ def test_runs_without_service_manager(tmp_path):
         env=env, capture_output=True, text=True, timeout=60,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_system_runner_dry_run_lists_daemons():
+    """`cros-helpers-run --system --dry-run` resolves every system daemon."""
+    runner = ROOT / "bin" / "cros-helpers-run"
+    assert runner.exists(), "bin/cros-helpers-run is missing"
+    env = dict(os.environ, CROS_HELPERS_DIR=str(ROOT))
+    proc = subprocess.run(
+        [str(runner), "--system", "--dry-run"],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for daemon in ("cros-session-manager-shim", "cros-shill-nm-adapter",
+                   "cros-powerd", "cros_host_bridge",
+                   "cros-dbus-shimd --service=spaced",
+                   "cros-dbus-shimd --service=timedate"):
+        assert daemon in proc.stdout, daemon
 
 
 def test_no_networkmanager_degrades():

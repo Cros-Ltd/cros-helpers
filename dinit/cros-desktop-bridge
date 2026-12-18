@@ -1,0 +1,5 @@
+# User service (dinit user instance / turnstile).
+type = process
+command = /usr/bin/cros-desktop-bridge
+depends-on = dbus
+restart = true

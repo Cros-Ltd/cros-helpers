@@ -1,0 +1,14 @@
+[Unit]
+Description=Cros desktop MIME bridge (session)
+After=dbus.service
+Wants=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.cros.DesktopBridge
+ExecStart=/usr/bin/cros-desktop-bridge
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

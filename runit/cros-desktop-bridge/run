@@ -1,0 +1,4 @@
+#!/bin/sh
+# User service: link into the user service directory (runs as the user,
+# D-Bus activation usually starts the bridge before this is needed).
+exec /usr/bin/cros-desktop-bridge 2>&1
