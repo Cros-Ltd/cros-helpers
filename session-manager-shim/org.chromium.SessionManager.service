@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.chromium.SessionManager
+Exec=/usr/lib/cros-shell/cros-session-manager-shim.py
+User=root

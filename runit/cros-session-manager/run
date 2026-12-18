@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/lib/cros-shell/cros-session-manager-shim.py 2>&1

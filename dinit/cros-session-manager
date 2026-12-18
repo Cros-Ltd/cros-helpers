@@ -1,0 +1,4 @@
+type = process
+command = /usr/lib/cros-shell/cros-session-manager-shim.py
+depends-on = dbus
+restart = true
