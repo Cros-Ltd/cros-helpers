@@ -1,0 +1,274 @@
+#!/bin/sh
+# cros-audio: guarantee the user PipeWire stack, with no manager required.
+#
+# Ash talks to PipeWire itself (cros-shell patch 0023), and only needs this
+# helper to make sure pipewire, pipewire-pulse and wireplumber are running
+# for the user. The patch also calls `cros-audio restart` after writing the
+# quality profile; the pactl mixer verbs (set-*/mute-*/status-lines) stay
+# out, since nothing in Cros calls them. (Origin: see NOTICE.)
+#
+# Manager cascade: a functional user service manager is used when one
+# exists (systemd --user, dinit user/turnstile, runit user services), and
+# each attempt falls through to the next while the stack is not ready. When
+# no manager owns the daemons they are spawned directly: stdout goes to the
+# state dir and pids are recorded there, so restart kills exactly what
+# ensure started. Missing binaries are skipped, never faked.
+#
+# Usage: cros-audio ensure|status|restart
+set -u
+
+DAEMONS="pipewire pipewire-pulse wireplumber"
+
+have() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+state_dir() {
+  printf '%s\n' "${XDG_STATE_HOME:-${HOME:?cros-audio: HOME is not set}/.local/state}/cros/audio"
+}
+
+runit_user_dir() {
+  printf '%s\n' "${CROS_RUNIT_USER_SERVICE_DIR:-${HOME:?cros-audio: HOME is not set}/.local/service}"
+}
+
+# --- manager probes (each answers whether it can start user services) ---
+
+systemd_user_ready() {
+  have systemctl && systemctl --user show-environment >/dev/null 2>&1
+}
+
+dinit_user_ready() {
+  # dinit user instance via turnstile; the --user flag exists on recent
+  # dinitctl only, so anything older (or no instance) falls through.
+  have dinitctl && dinitctl --user list >/dev/null 2>&1
+}
+
+runit_user_ready() {
+  # A supervised user service dir: sv only answers when a runsvdir owns it.
+  dir=$(runit_user_dir)
+  have sv || return 1
+  for name in $DAEMONS; do
+    [ -x "$dir/$name/run" ] || return 1
+    sv status "$dir/$name" >/dev/null 2>&1 || return 1
+  done
+  return 0
+}
+
+# --- process state ------------------------------------------------------
+
+recorded_pid() {
+  # recorded_pid <name>: prints the pid file's live pid, else fails.
+  pid_file="$(state_dir)/$1.pid"
+  [ -f "$pid_file" ] || return 1
+  pid=$(cat "$pid_file" 2>/dev/null) || return 1
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  printf '%s\n' "$pid"
+}
+
+daemon_running() {
+  # recorded pid first (exact), then a same-user process-name match.
+  recorded_pid "$1" >/dev/null 2>&1 && return 0
+  have pgrep && pgrep -u "$(id -u)" -x "$1" >/dev/null 2>&1
+}
+
+pulse_ready() {
+  have pactl && pactl info >/dev/null 2>&1
+}
+
+stack_ready() {
+  # pactl is the real probe; without it, every installed daemon running.
+  if have pactl; then
+    pulse_ready
+    return $?
+  fi
+  found=0
+  for name in $DAEMONS; do
+    have "$name" || continue
+    found=1
+    daemon_running "$name" || return 1
+  done
+  [ "$found" -eq 1 ]
+}
+
+wait_ready() {
+  n=0
+  while [ "$n" -lt 5 ]; do
+    stack_ready && return 0
+    sleep 0.2
+    n=$((n + 1))
+  done
+  stack_ready
+}
+
+# --- start/stop backends -------------------------------------------------
+
+start_via_systemd() {
+  for name in $DAEMONS; do
+    systemctl --user start "$name.service" >/dev/null 2>&1 || true
+  done
+}
+
+stop_via_systemd() {
+  for name in $DAEMONS; do
+    systemctl --user stop "$name.service" >/dev/null 2>&1 || true
+  done
+}
+
+start_via_dinit() {
+  for name in $DAEMONS; do
+    dinitctl --user start "$name" >/dev/null 2>&1 || true
+  done
+}
+
+stop_via_dinit() {
+  for name in $DAEMONS; do
+    dinitctl --user stop "$name" >/dev/null 2>&1 || true
+  done
+}
+
+start_via_runit() {
+  dir=$(runit_user_dir)
+  for name in $DAEMONS; do
+    sv start "$dir/$name" >/dev/null 2>&1 || true
+  done
+}
+
+stop_via_runit() {
+  dir=$(runit_user_dir)
+  for name in $DAEMONS; do
+    sv stop "$dir/$name" >/dev/null 2>&1 || true
+  done
+}
+
+start_direct_once() {
+  # start_direct_once <name> <argv...>: spawn unless already running.
+  name=$1
+  shift
+  daemon_running "$name" && return 0
+  mkdir -p "$(state_dir)"
+  "$@" >>"$(state_dir)/$name.log" 2>&1 &
+  printf '%s\n' "$!" >"$(state_dir)/$name.pid"
+}
+
+start_direct() {
+  have pipewire && start_direct_once pipewire pipewire || true
+  have pipewire-pulse && start_direct_once pipewire-pulse pipewire-pulse || true
+  have wireplumber && start_direct_once wireplumber wireplumber || true
+}
+
+stop_direct() {
+  for name in $DAEMONS; do
+    if pid=$(recorded_pid "$name"); then
+      kill "$pid" 2>/dev/null || true
+    fi
+    rm -f "$(state_dir)/$name.pid"
+    if have pkill; then
+      pkill -u "$(id -u)" -x "$name" >/dev/null 2>&1 || true
+    fi
+  done
+}
+
+ensure_audio() {
+  if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+    XDG_RUNTIME_DIR="/run/user/$(id -u)"
+    export XDG_RUNTIME_DIR
+  fi
+
+  if systemd_user_ready; then
+    start_via_systemd
+    wait_ready && return 0
+  fi
+  if dinit_user_ready; then
+    start_via_dinit
+    wait_ready && return 0
+  fi
+  if runit_user_ready; then
+    start_via_runit
+    wait_ready && return 0
+  fi
+  start_direct
+  wait_ready
+}
+
+stop_audio() {
+  # Stop through every functional manager: ensure may have used any of
+  # them, and each stop is a no-op for daemons it does not own.
+  systemd_user_ready && stop_via_systemd
+  dinit_user_ready && stop_via_dinit
+  runit_user_ready && stop_via_runit
+  stop_direct
+}
+
+manager_in_effect() {
+  if systemd_user_ready; then
+    echo "systemd --user"
+  elif dinit_user_ready; then
+    echo "dinit user"
+  elif runit_user_ready; then
+    echo "runit $(runit_user_dir)"
+  else
+    echo "direct"
+  fi
+}
+
+print_status() {
+  echo "Cros audio backend: PipeWire with PulseAudio compatibility"
+  printf 'Service manager: %s\n' "$(manager_in_effect)"
+  echo
+  for name in $DAEMONS; do
+    if ! have "$name"; then
+      printf '%-14s not installed\n' "$name"
+    elif pid=$(recorded_pid "$name"); then
+      printf '%-14s running (pid %s, direct)\n' "$name" "$pid"
+    elif daemon_running "$name"; then
+      printf '%-14s running (supervised)\n' "$name"
+    else
+      printf '%-14s not running\n' "$name"
+    fi
+  done
+  echo
+  if ! have pactl; then
+    echo "Pulse server: unknown (pactl not found)"
+    stack_ready
+    return $?
+  fi
+  if ! pulse_ready; then
+    echo "Pulse server: unavailable"
+    echo "Run: cros-audio ensure"
+    return 1
+  fi
+  pactl info 2>/dev/null | awk -F': ' '
+    /Server Name/ { print "Pulse server: " $2 }
+    /Default Sink/ { print "Default output: " $2 }
+    /Default Source/ { print "Default input: " $2 }
+  '
+  return 0
+}
+
+usage() {
+  echo "usage: cros-audio ensure|status|restart" >&2
+  exit 2
+}
+
+case "${1:-}" in
+  ensure)
+    [ "$#" -eq 1 ] || usage
+    ensure_audio
+    ;;
+  status)
+    [ "$#" -eq 1 ] || usage
+    print_status
+    ;;
+  restart)
+    [ "$#" -eq 1 ] || usage
+    stop_audio
+    ensure_audio
+    ;;
+  -h|--help|help)
+    echo "usage: cros-audio ensure|status|restart"
+    ;;
+  *)
+    usage
+    ;;
+esac

@@ -39,6 +39,7 @@ renamed `cros-shell` patches probe or call:
 - `/usr/bin/cros-host-bridge`, `/usr/bin/cros-desktop-bridge`
 - `/usr/lib/cros-host-bridge/cros_host_bridge*.py` (real files behind the links)
 - `/usr/lib/cros/cros-powerd`, `/usr/bin/cros-power-status`
+- `/usr/bin/cros-audio` (PipeWire stack ensure/status/restart, no manager needed)
 - `/usr/bin/cros-account-helper`, `/etc/pam.d/cros` (adapt the stack per distro)
 - `/usr/bin/cros-system-helper`
 - `/usr/bin/cros-dbus-shimd` (+ `cros-shim-spaced`, `cros-shim-timedate` wrappers)
@@ -84,9 +85,6 @@ drives every daemon on a private bus. `shellcheck bin/*` and the
 
 ## Known gaps (MVP follow-ups)
 
-- No `cros-audio` helper yet: the Settings audio page degrades without
-  it (quality-profile restart only). The CRAS client itself talks
-  PipeWire in-process, so playback/volume work.
 - No `cros-session-control`: screen lock/sign-out fall back to the
   in-Ash D-Bus clients.
 - Sleep hooks for runit/dinit (backlight save/restore) have no

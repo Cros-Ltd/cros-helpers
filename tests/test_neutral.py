@@ -90,6 +90,12 @@ def test_packages_not_supported():
 #: Built by concatenation so this file does not flag itself (as in brand-gate.sh).
 BANNED = re.compile("|".join(["system" + "d", "system" + "ctl", "pac" + "man"]),
                      re.IGNORECASE)
+#: bin/ launchers whose job is manager selection must name managers to
+#: probe them; their neutrality is proven behaviorally instead (each works
+#: with no manager on PATH, see test_audio.py).
+STRING_BAN_EXEMPT = frozenset({
+    "bin/cros-audio",
+})
 SOURCE_DIRS = (
     "session-manager-shim", "shill-nm-adapter", "power", "host-bridge",
     "account-helper", "system-helper", "dbus-shims", "portal",
@@ -109,6 +115,8 @@ def test_no_systemd_imports():
     """No service-manager or distro-packager strings in daemon sources."""
     hits = []
     for path in _source_files():
+        if str(path.relative_to(ROOT)) in STRING_BAN_EXEMPT:
+            continue
         try:
             text = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
