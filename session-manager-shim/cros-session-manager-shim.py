@@ -20,6 +20,15 @@ SESSION_MANAGER_IFACE = "org.chromium.SessionManagerInterface"
 # cannot clear one.
 LOCK_STATE_DIR = os.environ.get("CROS_LOCK_STATE_DIR", "/run/cros-lock")
 
+# Real session_manager owns the browser job: StopSession SIGTERMs chrome,
+# then SIGABRTs it if it has not exited 3 s later. Mirror that so a
+# sign-out or Settings restart always ends the browser and the session
+# supervisor cleanly relaunches it. Tests that must survive StopSession
+# set CROS_SHIM_STOP_TERMINATES=0.
+STOP_TERMINATES = os.environ.get("CROS_SHIM_STOP_TERMINATES", "1") != "0"
+STOP_TERM_DELAY_MS = 100
+STOP_ABORT_DELAY_S = 3
+
 
 def _session_bus():
     """The bus carrying SessionManager: the system bus, or the session bus
@@ -97,15 +106,70 @@ class SessionManager(dbus.service.Object):
             self._sessions.setdefault(user_email, "")
             self.SessionStateChanged(self._state)
 
-    @dbus.service.method(SESSION_MANAGER_IFACE)
-    def StopSession(self):
+    def _caller_pid(self, sender):
+        if not sender:
+            return None
+        try:
+            daemon = dbus.Interface(
+                self._bus.get_object("org.freedesktop.DBus",
+                                     "/org/freedesktop/DBus"),
+                "org.freedesktop.DBus")
+            return int(daemon.GetConnectionUnixProcessID(sender))
+        except (ValueError, TypeError, dbus.DBusException):
+            return None
+
+    @staticmethod
+    def _alive(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+
+    def _terminate_caller(self, sender):
+        if not STOP_TERMINATES:
+            return
+        pid = self._caller_pid(sender)
+        if pid is None or pid <= 1 or pid == os.getpid():
+            return
+
+        def send_term():
+            if self._alive(pid):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    return False
+            GLib.timeout_add_seconds(STOP_ABORT_DELAY_S, send_abort)
+            return False
+
+        def send_abort():
+            if self._alive(pid):
+                try:
+                    os.kill(pid, signal.SIGABRT)
+                except ProcessLookupError:
+                    pass
+            return False
+
+        # After the reply flushes: the caller must see StopSession
+        # return before it dies.
+        GLib.timeout_add(STOP_TERM_DELAY_MS, send_term)
+
+    def _stop_session(self, sender=None):
         self._state = "stopped"
         self._sessions.clear()
         self.SessionStateChanged(self._state)
+        self._terminate_caller(sender)
 
-    @dbus.service.method(SESSION_MANAGER_IFACE, in_signature="u")
-    def StopSessionWithReason(self, _reason):
-        self.StopSession()
+    @dbus.service.method(SESSION_MANAGER_IFACE, sender_keyword="sender")
+    def StopSession(self, sender=None):
+        self._stop_session(sender)
+
+    @dbus.service.method(SESSION_MANAGER_IFACE, in_signature="u",
+                         sender_keyword="sender")
+    def StopSessionWithReason(self, _reason, sender=None):
+        self._stop_session(sender)
 
     @dbus.service.method(SESSION_MANAGER_IFACE, in_signature="s")
     def LoadShillProfile(self, _user_email):
