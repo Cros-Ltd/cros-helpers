@@ -82,6 +82,7 @@ install_symlink('cros-hostctl',
 # D-Bus policy and activation files, next to each component in the tree.
 install_data('session-manager-shim/org.chromium.SessionManager.conf',
   'shill-nm-adapter/org.chromium.flimflam.conf',
+  'power/org.chromium.PowerManager.conf',
   'power/org.cros.Power.conf',
   'host-bridge/org.cros.HostBridge.conf',
   'dbus-shims/org.chromium.CrosDbusShims.conf',

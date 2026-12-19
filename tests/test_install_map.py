@@ -40,6 +40,7 @@ DATA_FILES = [
     "usr/lib/cros-host-bridge/cros_host_bridge_core.py",
     "usr/share/dbus-1/system.d/org.chromium.SessionManager.conf",
     "usr/share/dbus-1/system.d/org.chromium.flimflam.conf",
+    "usr/share/dbus-1/system.d/org.chromium.PowerManager.conf",
     "usr/share/dbus-1/system.d/org.cros.Power.conf",
     "usr/share/dbus-1/system.d/org.cros.HostBridge.conf",
     "usr/share/dbus-1/system.d/org.chromium.CrosDbusShims.conf",

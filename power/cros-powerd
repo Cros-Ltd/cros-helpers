@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import struct
 import tempfile
 import time
 from typing import Any
@@ -34,6 +35,583 @@ INTERFACE_XML = """
 """
 
 log = logging.getLogger("cros-powerd")
+
+
+# Every method Ash's PowerManagerClient calls in production (see
+# chromeos/dbus/power/power_manager_client.cc), with the exact D-Bus reply
+# signature it parses. "empty" means an empty method return.
+CHROMIUM_METHOD_OUT = {
+    "GetPowerSupplyProperties": "ay",
+    "GetThermalState": "ay",
+    "GetBatterySaverModeState": "ay",
+    "GetSwitchStates": "ay",
+    "GetChargeHistory": "ay",
+    "GetInactivityDelays": "ay",
+    "RegisterSuspendDelay": "ay",
+    "RegisterDarkSuspendDelay": "ay",
+    "HasKeyboardBacklight": "b",
+    "GetKeyboardBrightnessPercent": "d",
+    "GetScreenBrightnessPercent": "d",
+    "HasAmbientLightSensor": "b",
+    "GetAmbientLightSensorEnabled": "b",
+    "GetKeyboardAmbientLightSensorEnabled": "b",
+    "GetBacklightsForcedOff": "b",
+    "GetExternalDisplayALSBrightness": "b",
+    "CreateArcTimers": "ai",
+    "RefreshAllPeripheralBattery": "empty",
+    "ChargeNowForAdaptiveCharging": "empty",
+    "ToggleKeyboardBacklight": "empty",
+    "HandleWakeNotification": "empty",
+    "IncreaseScreenBrightness": "empty",
+    "DecreaseScreenBrightness": "empty",
+    "DecreaseKeyboardBrightness": "empty",
+    "IncreaseKeyboardBrightness": "empty",
+    "IgnoreNextPowerButtonPress": "empty",
+    "RequestRestart": "empty",
+    "RequestShutdown": "empty",
+    "RequestSuspend": "empty",
+    "HandleUserActivity": "empty",
+    "HandleVideoActivity": "empty",
+    "SetPolicy": "empty",
+    "SetIsProjecting": "empty",
+    "SetPowerSource": "empty",
+    "SetBacklightsForcedOff": "empty",
+    "SetExternalDisplayALSBrightness": "empty",
+    "HandlePowerButtonAcknowledgment": "empty",
+    "SetScreenBrightness": "empty",
+    "SetKeyboardBrightness": "empty",
+    "SetAmbientLightSensorEnabled": "empty",
+    "SetKeyboardAmbientLightSensorEnabled": "empty",
+    "SetBatterySaverModeState": "empty",
+    "UnregisterSuspendDelay": "empty",
+    "UnregisterDarkSuspendDelay": "empty",
+    "HandleSuspendReadiness": "empty",
+    "HandleDarkSuspendReadiness": "empty",
+    "RecordDarkResumeWakeReason": "empty",
+    "StartArcTimer": "empty",
+    "DeleteArcTimers": "empty",
+}
+
+CHROMIUM_INTERFACE_XML = """
+<node>
+  <interface name='org.chromium.PowerManager'>
+    <method name='GetPowerSupplyProperties'>
+      <arg type='ay' name='proto' direction='out'/>
+    </method>
+    <method name='GetThermalState'>
+      <arg type='ay' name='proto' direction='out'/>
+    </method>
+    <method name='GetBatterySaverModeState'>
+      <arg type='ay' name='proto' direction='out'/>
+    </method>
+    <method name='GetSwitchStates'>
+      <arg type='ay' name='proto' direction='out'/>
+    </method>
+    <method name='GetChargeHistory'>
+      <arg type='ay' name='proto' direction='out'/>
+    </method>
+    <method name='GetInactivityDelays'>
+      <arg type='ay' name='proto' direction='out'/>
+    </method>
+    <method name='RegisterSuspendDelay'>
+      <arg type='ay' name='request' direction='in'/>
+      <arg type='ay' name='reply' direction='out'/>
+    </method>
+    <method name='RegisterDarkSuspendDelay'>
+      <arg type='ay' name='request' direction='in'/>
+      <arg type='ay' name='reply' direction='out'/>
+    </method>
+    <method name='HasKeyboardBacklight'>
+      <arg type='b' name='has' direction='out'/>
+    </method>
+    <method name='GetKeyboardBrightnessPercent'>
+      <arg type='d' name='percent' direction='out'/>
+    </method>
+    <method name='GetScreenBrightnessPercent'>
+      <arg type='d' name='percent' direction='out'/>
+    </method>
+    <method name='HasAmbientLightSensor'>
+      <arg type='b' name='has' direction='out'/>
+    </method>
+    <method name='GetAmbientLightSensorEnabled'>
+      <arg type='b' name='enabled' direction='out'/>
+    </method>
+    <method name='GetKeyboardAmbientLightSensorEnabled'>
+      <arg type='b' name='enabled' direction='out'/>
+    </method>
+    <method name='GetBacklightsForcedOff'>
+      <arg type='b' name='forced_off' direction='out'/>
+    </method>
+    <method name='GetExternalDisplayALSBrightness'>
+      <arg type='b' name='enabled' direction='out'/>
+    </method>
+    <method name='CreateArcTimers'>
+      <arg type='s' name='tag' direction='in'/>
+      <arg type='i' name='count' direction='in'/>
+      <arg type='h' name='fd' direction='in'/>
+      <arg type='ai' name='timer_ids' direction='out'/>
+    </method>
+    <method name='RefreshAllPeripheralBattery'/>
+    <method name='ChargeNowForAdaptiveCharging'/>
+    <method name='ToggleKeyboardBacklight'/>
+    <method name='HandleWakeNotification'/>
+    <method name='IncreaseScreenBrightness'/>
+    <method name='DecreaseKeyboardBrightness'/>
+    <method name='IncreaseKeyboardBrightness'/>
+    <method name='IgnoreNextPowerButtonPress'/>
+    <method name='StartArcTimer'>
+      <arg type='i' name='timer_id' direction='in'/>
+      <arg type='x' name='expiration' direction='in'/>
+    </method>
+    <method name='DeleteArcTimers'>
+      <arg type='s' name='tag' direction='in'/>
+    </method>
+    <method name='DecreaseScreenBrightness'>
+      <arg type='b' name='allow_off' direction='in'/>
+    </method>
+    <method name='HandleVideoActivity'>
+      <arg type='b' name='fullscreen' direction='in'/>
+    </method>
+    <method name='SetIsProjecting'>
+      <arg type='b' name='projecting' direction='in'/>
+    </method>
+    <method name='SetBacklightsForcedOff'>
+      <arg type='b' name='forced_off' direction='in'/>
+    </method>
+    <method name='SetExternalDisplayALSBrightness'>
+      <arg type='b' name='enabled' direction='in'/>
+    </method>
+    <method name='HandleUserActivity'>
+      <arg type='i' name='type' direction='in'/>
+    </method>
+    <method name='SetPowerSource'>
+      <arg type='s' name='id' direction='in'/>
+    </method>
+    <method name='HandlePowerButtonAcknowledgment'>
+      <arg type='x' name='timestamp' direction='in'/>
+    </method>
+    <method name='RequestRestart'>
+      <arg type='i' name='reason' direction='in'/>
+      <arg type='s' name='description' direction='in'/>
+    </method>
+    <method name='RequestShutdown'>
+      <arg type='i' name='reason' direction='in'/>
+      <arg type='s' name='description' direction='in'/>
+    </method>
+    <method name='RequestSuspend'>
+      <arg type='t' name='wakeup_count' direction='in'/>
+      <arg type='i' name='duration_secs' direction='in'/>
+      <arg type='u' name='flavor' direction='in'/>
+    </method>
+    <method name='SetPolicy'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='SetScreenBrightness'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='SetKeyboardBrightness'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='SetAmbientLightSensorEnabled'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='SetKeyboardAmbientLightSensorEnabled'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='SetBatterySaverModeState'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='UnregisterSuspendDelay'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='UnregisterDarkSuspendDelay'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='HandleSuspendReadiness'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='HandleDarkSuspendReadiness'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <method name='RecordDarkResumeWakeReason'>
+      <arg type='ay' name='proto' direction='in'/>
+    </method>
+    <signal name='PowerSupplyPoll'>
+      <arg type='ay' name='proto'/>
+    </signal>
+    <signal name='ScreenBrightnessChanged'>
+      <arg type='ay' name='proto'/>
+    </signal>
+    <signal name='KeyboardBrightnessChanged'>
+      <arg type='ay' name='proto'/>
+    </signal>
+    <signal name='BatterySaverModeStateChanged'>
+      <arg type='ay' name='proto'/>
+    </signal>
+    <signal name='SuspendImminent'>
+      <arg type='ay' name='proto'/>
+    </signal>
+    <signal name='SuspendDone'>
+      <arg type='ay' name='proto'/>
+    </signal>
+  </interface>
+</node>
+"""
+
+
+def _encode_varint(value: int) -> bytes:
+    if value < 0:
+        value += 1 << 64
+    out = bytearray()
+    while True:
+        bits = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(bits | 0x80)
+        else:
+            out.append(bits)
+            return bytes(out)
+
+
+def _decode_varint(data: bytes, pos: int) -> tuple[int, int]:
+    result = 0
+    shift = 0
+    while True:
+        byte = data[pos]
+        pos += 1
+        result |= (byte & 0x7F) << shift
+        if not byte & 0x80:
+            return result, pos
+        shift += 7
+        if shift >= 64:
+            raise ValueError("varint too long")
+
+
+def proto_encode(fields: dict[int, Any]) -> bytes:
+    """Encode a protobuf message subset: varint, double, bytes, string.
+
+    Fields go out in ascending field-number order so the encoding is
+    deterministic. Only what power_manager's protos need is supported.
+    """
+    out = bytearray()
+    for number in sorted(fields):
+        value = fields[number]
+        if isinstance(value, bool):
+            value = int(value)
+        if isinstance(value, int):
+            out += _encode_varint((number << 3) | 0)
+            out += _encode_varint(value)
+        elif isinstance(value, float):
+            out += _encode_varint((number << 3) | 1)
+            out += struct.pack("<d", value)
+        elif isinstance(value, str):
+            raw = value.encode("utf-8")
+            out += _encode_varint((number << 3) | 2)
+            out += _encode_varint(len(raw))
+            out += raw
+        elif isinstance(value, (bytes, bytearray)):
+            raw = bytes(value)
+            out += _encode_varint((number << 3) | 2)
+            out += _encode_varint(len(raw))
+            out += raw
+        else:
+            raise TypeError(f"field {number}: cannot encode {type(value)}")
+    return bytes(out)
+
+
+def proto_decode(data: bytes) -> dict[int, Any]:
+    """Decode varint/double/length-delimited fields keyed by field number."""
+    fields: dict[int, Any] = {}
+    pos = 0
+    end = len(data)
+    while pos < end:
+        tag, pos = _decode_varint(data, pos)
+        number, wire = tag >> 3, tag & 7
+        if wire == 0:
+            value, pos = _decode_varint(data, pos)
+            if value >= 1 << 63:
+                value -= 1 << 64
+        elif wire == 1:
+            value = struct.unpack_from("<d", data, pos)[0]
+            pos += 8
+        elif wire == 2:
+            size, pos = _decode_varint(data, pos)
+            value = bytes(data[pos:pos + size])
+            pos += size
+        elif wire == 5:
+            value = struct.unpack_from("<f", data, pos)[0]
+            pos += 4
+        else:
+            raise ValueError(f"unsupported wire type {wire}")
+        fields[number] = value
+    return fields
+
+
+def _supply_number(supply: dict[str, Any], *names: str) -> float | None:
+    for name in names:
+        text = supply.get(name)
+        if text is None:
+            continue
+        try:
+            return float(text)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def build_power_supply_properties(state: dict[str, Any]) -> bytes:
+    """PowerSupplyProperties proto from a StateReader sample.
+
+    Field numbers follow power_supply_properties.proto: 14 external_power,
+    15 battery_state, 7 battery_percent, 5/6 time to empty/full, 16
+    discharge rate in W, 20 voltage, 21 vendor, 22 cycle count, 23 serial,
+    24/25 design/full charge in Ah, 26 min design voltage, 27 charge in Ah,
+    28 model, 29 current in A, 30 technology, 31 status.
+    """
+    supplies = state.get("power_supplies", [])
+    batteries = [
+        item for item in supplies
+        if str(item.get("type", "")).lower() == "battery"
+    ]
+    line = [
+        item for item in supplies
+        if str(item.get("type", "")).lower()
+        in {"mains", "usb", "usb_c", "usb_pd", "usb_dcp", "wireless", "brickid"}
+    ]
+    mains_online = any(
+        item.get("online") == "1"
+        for item in line
+        if str(item.get("type", "")).lower() == "mains"
+    )
+    usb_online = any(
+        item.get("online") == "1"
+        for item in line
+        if str(item.get("type", "")).lower() != "mains"
+    )
+    fields: dict[int, Any] = {}
+    if mains_online:
+        fields[14] = 0  # AC.
+    elif usb_online:
+        fields[14] = 1  # USB.
+    else:
+        fields[14] = 2  # DISCONNECTED.
+    if not batteries:
+        fields[15] = 3  # NOT_PRESENT.
+        return proto_encode(fields)
+    battery = batteries[0]
+    status = str(battery.get("status", "")).strip().lower()
+    if status == "full":
+        fields[15] = 0
+    elif status == "charging":
+        fields[15] = 1
+    else:
+        fields[15] = 2  # Discharging, unknown, or idle-but-not-full.
+    percent = state.get("battery_percent")
+    if percent is not None:
+        fields[7] = float(percent)
+    watts = _supply_number(battery, "power_now")
+    if watts is not None:
+        watts = watts / 1e6
+    else:
+        volts = _supply_number(battery, "voltage_now")
+        amps = _supply_number(battery, "current_now")
+        if volts is not None and amps is not None:
+            watts = abs(volts * amps) / 1e12
+    energy_now = _supply_number(battery, "energy_now")
+    energy_full = _supply_number(battery, "energy_full")
+    if watts is not None and watts > 0 and energy_now is not None:
+        if status == "discharging":
+            fields[5] = int(energy_now / watts * 3600 / 1e6)
+            fields[16] = watts
+        elif status == "charging" and energy_full is not None:
+            fields[6] = max(0, int((energy_full - energy_now) / watts * 3600 / 1e6))
+            fields[16] = -watts
+    voltage = _supply_number(battery, "voltage_now")
+    if voltage is not None:
+        fields[20] = voltage / 1e6
+    vendor = battery.get("manufacturer") or battery.get("vendor")
+    if vendor:
+        fields[21] = str(vendor)
+    cycles = _supply_number(battery, "cycle_count")
+    if cycles is not None:
+        fields[22] = int(cycles)
+    serial = battery.get("serial_number")
+    if serial:
+        fields[23] = str(serial)
+    design = _supply_number(battery, "charge_full_design")
+    if design is not None:
+        fields[24] = design / 1e6
+    full = _supply_number(battery, "charge_full")
+    if full is not None:
+        fields[25] = full / 1e6
+    min_design = _supply_number(battery, "voltage_min_design")
+    if min_design is not None:
+        fields[26] = min_design / 1e6
+    charge = _supply_number(battery, "charge_now")
+    if charge is not None:
+        fields[27] = charge / 1e6
+    model = battery.get("model_name")
+    if model:
+        fields[28] = str(model)
+    current = _supply_number(battery, "current_now")
+    if current is not None:
+        fields[29] = current / 1e6
+    technology = battery.get("technology")
+    if technology:
+        fields[30] = str(technology)
+    if battery.get("status"):
+        fields[31] = str(battery["status"])
+    return proto_encode(fields)
+
+
+def build_switch_states(lid_closed: bool | None) -> bytes:
+    """SwitchStates proto: 1 lid_state, 2 tablet_mode (always UNSUPPORTED)."""
+    if lid_closed is None:
+        lid = 2  # NOT_PRESENT.
+    elif lid_closed:
+        lid = 1  # CLOSED.
+    else:
+        lid = 0  # OPEN.
+    return proto_encode({1: lid, 2: 2})
+
+
+def build_thermal_event() -> bytes:
+    """ThermalEvent proto stuck at NOMINAL: no thermal policy here."""
+    return proto_encode({1: 1})
+
+
+def build_battery_saver(enabled: bool) -> bytes:
+    """BatterySaverModeState proto: 1 enabled."""
+    return proto_encode({1: 1 if enabled else 0})
+
+
+def build_suspend_delay_reply(delay_id: int) -> bytes:
+    """RegisterSuspendDelayReply proto: 1 delay_id."""
+    return proto_encode({1: delay_id})
+
+
+def build_suspend_imminent(suspend_id: int) -> bytes:
+    """SuspendImminent proto: 1 id, 2 reason OTHER, 3 action SUSPEND."""
+    return proto_encode({1: suspend_id, 2: 2, 3: 0})
+
+
+def build_suspend_done(suspend_id: int) -> bytes:
+    """SuspendDone proto: 1 id."""
+    return proto_encode({1: suspend_id})
+
+
+def build_backlight_change(percent: float, cause: int) -> bytes:
+    """BacklightBrightnessChange proto: 1 percent, 2 cause."""
+    return proto_encode({1: float(percent), 2: cause})
+
+
+def request_percent(raw: bytes) -> float | None:
+    """Percent out of a SetBacklightBrightnessRequest proto (field 1)."""
+    try:
+        value = proto_decode(bytes(raw)).get(1)
+    except (ValueError, IndexError, struct.error):
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+class _SysfsDimmer:
+    """Percent control over one sysfs brightness device class."""
+
+    #: Percent when no device exists; setters still track it.
+    fallback_percent = 50.0
+
+    def __init__(self, sys_root: Path):
+        self._sys_root = sys_root
+        self._cached = self.fallback_percent
+
+    def _devices(self) -> list[Path]:
+        raise NotImplementedError
+
+    def _device(self) -> Path | None:
+        for device in self._devices():
+            maximum = read_number(device / "max_brightness")
+            current = read_number(device / "brightness")
+            if maximum is None or maximum <= 0 or current is None:
+                continue
+            return device
+        return None
+
+    def has_device(self) -> bool:
+        return self._device() is not None
+
+    def percent(self) -> float:
+        device = self._device()
+        if device is None:
+            return self._cached
+        current = read_number(device / "brightness")
+        maximum = read_number(device / "max_brightness")
+        if current is None or maximum is None or maximum <= 0:
+            return self._cached
+        self._cached = round(current * 100.0 / maximum, 2)
+        return self._cached
+
+    def set_percent(self, percent: float) -> float:
+        percent = min(100.0, max(0.0, percent))
+        self._cached = percent
+        device = self._device()
+        if device is not None:
+            maximum = read_number(device / "max_brightness")
+            if maximum is not None and maximum > 0:
+                raw = int(round(percent * maximum / 100.0))
+                try:
+                    (device / "brightness").write_text(f"{raw}\n", encoding="utf-8")
+                except OSError as exc:
+                    log.warning("cannot write %s: %s", device, exc)
+        return self._cached
+
+    def step(self, delta: float, allow_off: bool = False) -> float:
+        target = self.percent() + delta
+        if target <= 0:
+            target = 0.0 if allow_off else 5.0
+        return self.set_percent(min(target, 100.0))
+
+
+class Backlight(_SysfsDimmer):
+    """The panel backlight under /sys/class/backlight."""
+
+    def _devices(self) -> list[Path]:
+        root = self._sys_root / "class/backlight"
+        if not root.is_dir():
+            return []
+        return sorted(path for path in root.iterdir() if path.is_dir())
+
+
+class KeyboardBacklight(_SysfsDimmer):
+    """A lit keyboard under /sys/class/leds, where one is fitted."""
+
+    def __init__(self, sys_root: Path):
+        super().__init__(sys_root)
+        self._last_nonzero = 50.0
+
+    def _devices(self) -> list[Path]:
+        root = self._sys_root / "class/leds"
+        if not root.is_dir():
+            return []
+        return sorted(
+            path for path in root.iterdir()
+            if path.is_dir() and "kbd_backlight" in path.name
+        )
+
+    def has_device(self) -> bool:
+        return self._device() is not None
+
+    def set_percent(self, percent: float) -> float:
+        actual = super().set_percent(percent)
+        if actual > 0:
+            self._last_nonzero = actual
+        return actual
+
+    def toggle(self) -> float:
+        if self.percent() > 0:
+            return self.set_percent(0.0)
+        return self.set_percent(self._last_nonzero)
 
 
 def read_text(path: Path) -> str | None:
@@ -110,7 +688,12 @@ class StateReader:
                 "name": device.name,
                 "type": supply_type,
             }
-            for field in ("status", "online", "capacity", "manufacturer", "model_name"):
+            for field in ("status", "online", "capacity", "manufacturer",
+                            "model_name", "serial_number", "technology",
+                            "energy_now", "energy_full", "power_now",
+                            "charge_now", "charge_full", "charge_full_design",
+                            "current_now", "voltage_now", "voltage_min_design",
+                            "cycle_count"):
                 value = read_text(device / field)
                 if value is not None:
                     entry[field] = value
@@ -168,6 +751,32 @@ class PowerDaemon:
         Gio.bus_own_name_on_connection(
             self.connection, "org.cros.Power", Gio.BusNameOwnerFlags.NONE, None, None
         )
+        chromium_node = Gio.DBusNodeInfo.new_for_xml(CHROMIUM_INTERFACE_XML)
+        self.chromium_interface_info = chromium_node.interfaces[0]
+        self.connection.register_object(
+            "/org/chromium/PowerManager",
+            self.chromium_interface_info,
+            self._chromium_method_call,
+            None,
+            None,
+        )
+        Gio.bus_own_name_on_connection(
+            self.connection,
+            "org.chromium.PowerManager",
+            Gio.BusNameOwnerFlags.NONE,
+            None,
+            None,
+        )
+        self.backlight = Backlight(reader.sys_root)
+        self.keyboard_backlight = KeyboardBacklight(reader.sys_root)
+        self.battery_saver = False
+        self.backlights_forced_off = False
+        self._forced_off_saved: float | None = None
+        self._suspend_id = 0
+        self._last_poll_view: str | None = None
+        self._poll_ticks = 0
+        self._last_brightness: float | None = None
+        self._last_kbd_brightness: float | None = None
         self.connection.signal_subscribe(
             "org.freedesktop.login1",
             "org.freedesktop.login1.Manager",
@@ -246,6 +855,7 @@ class PowerDaemon:
         new_state["generation"] = self.generation
         self.state = new_state
         atomic_json(self.runtime_path, self.state)
+        self._poll_chromium(new_state)
         if changed and emit:
             self.connection.emit_signal(
                 None,
@@ -256,6 +866,39 @@ class PowerDaemon:
             )
         return True
 
+    def _poll_chromium(self, new_state: dict[str, Any]) -> None:
+        """Emit PowerSupplyPoll and brightness signals when due.
+
+        PowerSupplyPoll goes out when the battery view changes and at
+        least every 30 seconds (six 5-second ticks); brightness signals
+        only on change.
+        """
+        view = json.dumps(
+            {
+                "battery_percent": new_state.get("battery_percent"),
+                "on_battery": new_state.get("on_battery"),
+                "lid_closed": new_state.get("lid_closed"),
+            },
+            sort_keys=True,
+        )
+        self._poll_ticks += 1
+        if view != self._last_poll_view or self._poll_ticks % 6 == 0:
+            self._last_poll_view = view
+            self._emit_chromium(
+                "PowerSupplyPoll", build_power_supply_properties(new_state))
+        percent = self.backlight.percent()
+        if percent != self._last_brightness:
+            self._last_brightness = percent
+            self._emit_chromium(
+                "ScreenBrightnessChanged",
+                build_backlight_change(percent, 8))  # OTHER.
+        kbd = self.keyboard_backlight.percent()
+        if kbd != self._last_kbd_brightness:
+            self._last_kbd_brightness = kbd
+            self._emit_chromium(
+                "KeyboardBrightnessChanged",
+                build_backlight_change(kbd, 8))
+
     def _method_call(self, _connection, sender, _path, _interface, method, _params, invocation):
         if method not in {"GetState", "Refresh"}:
             invocation.return_dbus_error("org.cros.Power.Error.UnknownMethod", method)
@@ -263,6 +906,156 @@ class PowerDaemon:
         if method == "Refresh":
             self.refresh()
         invocation.return_value(self.GLib.Variant("(s)", (self._json(),)))
+
+    def _emit_chromium(self, signal: str, blob: bytes) -> None:
+        try:
+            self.connection.emit_signal(
+                None,
+                "/org/chromium/PowerManager",
+                "org.chromium.PowerManager",
+                signal,
+                self.GLib.Variant("(ay)", (bytes(blob),)),
+            )
+        except Exception as exc:
+            log.warning("cannot emit %s: %s", signal, exc)
+
+    def _login1_action(self, action: str) -> None:
+        """Suspend, Reboot, or PowerOff through logind, fire and forget."""
+        try:
+            self.connection.call(
+                "org.freedesktop.login1",
+                "/org/freedesktop/login1",
+                "org.freedesktop.login1.Manager",
+                action,
+                self.GLib.Variant("(b)", (False,)),
+                None,
+                self.Gio.DBusCallFlags.NONE,
+                -1,
+                None,
+                None,
+                None,
+            )
+        except Exception as exc:
+            log.warning("login1 %s failed: %s", action, exc)
+
+    def _chromium_method_call(self, _connection, _sender, _path, _interface,
+                              method, params, invocation):
+        try:
+            self._dispatch_chromium(method, params, invocation)
+        except Exception as exc:
+            log.warning("chromium %s failed: %s", method, exc)
+            invocation.return_dbus_error(
+                "org.chromium.PowerManager.Error.Failed", str(exc)[:200])
+
+    def _dispatch_chromium(self, method, params, invocation):
+        if method not in CHROMIUM_METHOD_OUT:
+            invocation.return_dbus_error(
+                "org.chromium.PowerManager.Error.UnknownMethod", str(method))
+            return
+        args = params.unpack() if params is not None else ()
+        reply = self.GLib.Variant("()", ())
+        if method == "GetPowerSupplyProperties":
+            self.refresh(emit=False)
+            reply = self.GLib.Variant(
+                "(ay)", (build_power_supply_properties(self.state),))
+        elif method == "GetSwitchStates":
+            self.refresh(emit=False)
+            reply = self.GLib.Variant(
+                "(ay)", (build_switch_states(self.state.get("lid_closed")),))
+        elif method == "GetThermalState":
+            reply = self.GLib.Variant("(ay)", (build_thermal_event(),))
+        elif method == "GetBatterySaverModeState":
+            reply = self.GLib.Variant("(ay)", (build_battery_saver(self.battery_saver),))
+        elif method == "GetChargeHistory":
+            # Same answer as powerd with no history yet; the client expects
+            # an error here and treats it as "not initialized".
+            invocation.return_dbus_error(
+                "org.chromium.PowerManager.Error.NotInitialized",
+                "no charge history is tracked")
+            return
+        elif method == "GetInactivityDelays":
+            reply = self.GLib.Variant("(ay)", (b"",))  # Empty Delays.
+        elif method == "RegisterSuspendDelay":
+            reply = self.GLib.Variant("(ay)", (build_suspend_delay_reply(1),))
+        elif method == "RegisterDarkSuspendDelay":
+            reply = self.GLib.Variant("(ay)", (build_suspend_delay_reply(2),))
+        elif method == "HasKeyboardBacklight":
+            reply = self.GLib.Variant("(b)", (self.keyboard_backlight.has_device(),))
+        elif method == "GetKeyboardBrightnessPercent":
+            reply = self.GLib.Variant("(d)", (self.keyboard_backlight.percent(),))
+        elif method == "GetScreenBrightnessPercent":
+            reply = self.GLib.Variant("(d)", (self.backlight.percent(),))
+        elif method in {"HasAmbientLightSensor", "GetAmbientLightSensorEnabled",
+                        "GetKeyboardAmbientLightSensorEnabled",
+                        "GetExternalDisplayALSBrightness"}:
+            reply = self.GLib.Variant("(b)", (False,))
+        elif method == "GetBacklightsForcedOff":
+            reply = self.GLib.Variant("(b)", (self.backlights_forced_off,))
+        elif method == "CreateArcTimers":
+            reply = self.GLib.Variant("(ai)", ([],))
+        elif method == "SetScreenBrightness":
+            percent = request_percent(bytes(args[0])) if args else None
+            if percent is not None:
+                actual = self.backlight.set_percent(percent)
+                self._emit_chromium(
+                    "ScreenBrightnessChanged",
+                    build_backlight_change(actual, 0))  # USER_REQUEST.
+        elif method == "SetKeyboardBrightness":
+            percent = request_percent(bytes(args[0])) if args else None
+            if percent is not None:
+                actual = self.keyboard_backlight.set_percent(percent)
+                self._emit_chromium(
+                    "KeyboardBrightnessChanged",
+                    build_backlight_change(actual, 0))
+        elif method == "DecreaseScreenBrightness":
+            allow_off = bool(args[0]) if args else False
+            actual = self.backlight.step(-10.0, allow_off=allow_off)
+            self._emit_chromium("ScreenBrightnessChanged",
+                                build_backlight_change(actual, 0))
+        elif method == "IncreaseScreenBrightness":
+            actual = self.backlight.step(+10.0)
+            self._emit_chromium("ScreenBrightnessChanged",
+                                build_backlight_change(actual, 0))
+        elif method == "DecreaseKeyboardBrightness":
+            actual = self.keyboard_backlight.step(-25.0)
+            self._emit_chromium("KeyboardBrightnessChanged",
+                                build_backlight_change(actual, 0))
+        elif method == "IncreaseKeyboardBrightness":
+            actual = self.keyboard_backlight.step(+25.0)
+            self._emit_chromium("KeyboardBrightnessChanged",
+                                build_backlight_change(actual, 0))
+        elif method == "ToggleKeyboardBacklight":
+            actual = self.keyboard_backlight.toggle()
+            self._emit_chromium("KeyboardBrightnessChanged",
+                                build_backlight_change(actual, 11))  # TOGGLED.
+        elif method == "SetBatterySaverModeState":
+            try:
+                enabled = bool(proto_decode(bytes(args[0])).get(1, 0)) if args else False
+            except (ValueError, IndexError, struct.error):
+                enabled = False
+            self.battery_saver = enabled
+            self._emit_chromium("BatterySaverModeStateChanged",
+                                build_battery_saver(enabled))
+        elif method == "SetBacklightsForcedOff":
+            forced = bool(args[0]) if args else False
+            self.backlights_forced_off = forced
+            if forced:
+                self._forced_off_saved = self.backlight.percent()
+                self.backlight.set_percent(0.0)
+            elif self._forced_off_saved is not None:
+                self.backlight.set_percent(self._forced_off_saved)
+                self._forced_off_saved = None
+            self._emit_chromium(
+                "ScreenBrightnessChanged",
+                build_backlight_change(
+                    self.backlight.percent(), 6 if forced else 7))
+        elif method == "RequestSuspend":
+            self._login1_action("Suspend")
+        elif method == "RequestRestart":
+            self._login1_action("Reboot")
+        elif method == "RequestShutdown":
+            self._login1_action("PowerOff")
+        invocation.return_value(reply)
 
     def _prepare_for_sleep(self, _connection, _sender, _path, _interface, _signal, params):
         sleeping = bool(params.unpack()[0])
@@ -280,6 +1073,13 @@ class PowerDaemon:
             "PreparingForSleep",
             self.GLib.Variant("(bt)", (sleeping, self.generation)),
         )
+        if sleeping:
+            self._suspend_id += 1
+            self._emit_chromium(
+                "SuspendImminent", build_suspend_imminent(self._suspend_id))
+        else:
+            self._emit_chromium(
+                "SuspendDone", build_suspend_done(self._suspend_id))
         if not sleeping:
             self._acquire_sleep_inhibitor()
             self.GLib.timeout_add(1000, self.refresh)

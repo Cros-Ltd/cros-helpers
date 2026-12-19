@@ -12,7 +12,9 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ProtectKernelTunables=yes
+# The daemon drives the panel and keyboard lights through sysfs, so the
+# kernel tunables stay writable; every other confinement above still holds.
+ProtectKernelTunables=no
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX
