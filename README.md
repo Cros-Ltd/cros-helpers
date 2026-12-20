@@ -10,7 +10,7 @@ and missing backends degrade to an honest "unavailable".
 upstream security fixes; see the
 [roadmap](https://github.com/Cros-Ltd/cros-docs/blob/main/ROADMAP.md).
 
-- Install: [cros-docs install guides](https://github.com/Cros-Ltd/cros-docs/blob/main/install/sistema-minimo.md)
+- Install: [cros-docs install guides](https://github.com/Cros-Ltd/cros-docs/blob/main/install/minimal-system.md)
 - Contribute: [CONTRIBUTING.md](CONTRIBUTING.md) ·
   tests: `python3 -m pytest tests -q`
 

@@ -24,11 +24,11 @@ the portal/shims, libdbus headers.
 
 ## Tests
 
-- `python3 -m pytest tests -q` — Python helper suite (host glibc and musl
+- `python3 -m pytest tests -q`: Python helper suite (host glibc and musl
   chimera runs should agree).
 - `shellcheck` clean on shell scripts.
 - Live changes: nested smoke via `cros-nested` (private runtime dir, own
-  PipeWire inside the container) — see cros-session's CONTRIBUTING for the
+  PipeWire inside the container): see cros-session's CONTRIBUTING for the
   proven env. `CROS_DBUS_BUS=session|system` (default system) plus the
   shimd `--bus` flag exist for test runs under `dbus-run-session`.
 
@@ -83,7 +83,7 @@ Cros keeps upstream attribution visible and product naming clean:
   logind/elogind, NetworkManager, PipeWire, PAM `include login`). Distro
   specifics only when unavoidable, documented in cros-docs.
 - Session/container tests must use a private runtime dir
-  (`cros-nested` default) with their own PipeWire — never touch the host
+  (`cros-nested` default) with their own PipeWire. Never touch the host
   `/run/user/1000` audio stack.
 - Never commit secrets, tokens, passwords, private IPs, personal hostnames,
   or personal home paths.
