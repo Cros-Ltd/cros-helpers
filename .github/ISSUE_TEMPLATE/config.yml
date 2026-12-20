@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Installation guides and minimum requirements
+    url: https://github.com/Cros-Ltd/cros-docs/blob/main/install/sistema-minimo.md
+    about: Check the per-distro guides (Arch, Fedora, Debian, Void) before filing.
+  - name: Roadmap and known issues
+    url: https://github.com/Cros-Ltd/cros-docs/blob/main/ROADMAP.md
+    about: See what already works, what is missing, and how to help.
+  - name: Security reports
+    url: https://github.com/Cros-Ltd/cros-docs/blob/main/SECURITY.md
+    about: Do not report vulnerabilities in public issues; use GitHub private reporting.

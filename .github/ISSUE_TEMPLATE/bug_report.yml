@@ -1,0 +1,32 @@
+name: Bug report
+description: Something in Cros behaves wrongly
+title: "[bug] "
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior. Please do NOT paste passwords, tokens, private keys, full serial numbers, MAC addresses, or home-directory paths with your real username if you can avoid it.
+    validations: {required: true}
+  - type: textarea
+    attributes:
+      label: Expected behavior
+    validations: {required: true}
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. ...\n2. ..."
+    validations: {required: true}
+  - type: input
+    attributes:
+      label: Cros version
+      placeholder: e.g. v0.1.0-alpha (tarball or .xbps revision)
+  - type: input
+    attributes:
+      label: Distro and init
+      placeholder: e.g. Arch Linux / systemd, Debian 13 / systemd, Void / runit
+  - type: textarea
+    attributes:
+      label: Logs
+      description: Relevant lines only (session log is usually ~/.local/state/cros/ash.log). Strip secrets and personal paths before pasting.
+      render: text

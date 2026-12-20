@@ -1,0 +1,30 @@
+name: Hardware report
+description: Report what works (or not) on your machine
+title: "[hardware] "
+labels: [hardware]
+body:
+  - type: input
+    attributes:
+      label: Machine
+      placeholder: e.g. ThinkPad X230, or a Chromebook model name (real hardware only)
+    validations: {required: true}
+  - type: input
+    attributes:
+      label: CPU / GPU / RAM / storage
+  - type: textarea
+    attributes:
+      label: What works
+      placeholder: Session, display, keyboard/touchpad, audio, Wi-Fi, suspend, ...
+    validations: {required: true}
+  - type: textarea
+    attributes:
+      label: What does not work
+  - type: textarea
+    attributes:
+      label: Distro, init and Cros version
+      render: text
+  - type: textarea
+    attributes:
+      label: Hardware report output (optional)
+      description: Optional output of the on-demand hardware report. Remove serial numbers, MAC addresses, UUIDs and usernames before pasting.
+      render: text
